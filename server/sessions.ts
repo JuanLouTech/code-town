@@ -13,6 +13,7 @@ import type {
   StartOptions, TranscriptEntry,
 } from '../shared/protocol.ts';
 import { hash, mercenaryLook, mercenaryName } from './names.ts';
+import type { Souls } from './souls.ts';
 import { loadTranscript, listHistory } from './history.ts';
 import { PathResolver } from './resolver.ts';
 import { describeInput, describeTool, isAgentTool, toolMode, toolPath } from './tools.ts';
@@ -96,6 +97,8 @@ interface Launch {
   opts: StartOptions;
   append: string;
   worktree?: string;
+  /** The villager's own soul folder (personality + memory), where they may always read and write. */
+  soulDir?: string;
 }
 
 class Session {
@@ -132,7 +135,7 @@ export class SessionManager extends EventEmitter {
   private lastCommands = new Map<string, CommandInfo[]>();
   private resolver: PathResolver;
 
-  constructor(private world: World, private claudeBin?: string) {
+  constructor(private world: World, private claudeBin?: string, private souls?: Souls) {
     super();
     this.resolver = new PathResolver(world);
   }
@@ -247,7 +250,10 @@ export class SessionManager extends EventEmitter {
       toolCount: 0,
       claudeSessionId: msg.resume,
     };
-    const sess = new Session(summary, { building, opts, append, worktree });
+    const resident = mercenary ? undefined : building.residents.find((r) => r.id === characterId);
+    const soulDir = resident ? this.souls?.dirFor(resident.id) : undefined;
+    if (soulDir && resident) append += '\n\n' + this.souls!.prompt(soulDir, resident.name, resident.look, building);
+    const sess = new Session(summary, { building, opts, append, worktree, soulDir });
     this.sessions.set(id, sess);
     sess.commands = this.lastCommands.get(building.id) ?? [];
     if (sess.commands.length) this.emit('commands', id, sess.commands);
@@ -441,6 +447,12 @@ export class SessionManager extends EventEmitter {
         const r = m as any;
         s.turns += 1;
         if (typeof r.total_cost_usd === 'number') sess.mainCost = r.total_cost_usd;
+        // How full the context window is now ('summary' = from the last response, no extra API calls).
+        sess.q?.getContextUsage({ detail: 'summary' }).then((u) => {
+          if (!u?.maxTokens) return;
+          s.context = { used: u.totalTokens, max: u.maxTokens };
+          this.touch(sess);
+        }).catch(() => {});
         s.costUsd = sess.mainCost + sess.extraCost;
         const secs = Math.round((r.duration_ms ?? 0) / 1000);
         if (sess.interrupting) {
@@ -590,6 +602,12 @@ export class SessionManager extends EventEmitter {
   private canUseTool(sess: Session): CanUseTool {
     return (toolName, input, opts) =>
       new Promise<PermissionResult>((resolve) => {
+        // A villager's own soul folder is theirs: no prompt for reading or writing their memory.
+        const soulDir = sess.launch.soulDir;
+        if (soulDir && ['Read', 'Edit', 'Write', 'MultiEdit'].includes(toolName) && this.souls?.owns(soulDir, input.file_path)) {
+          resolve({ behavior: 'allow', updatedInput: input });
+          return;
+        }
         const id = randomUUID();
         const fromAgent = opts.agentID
           ? [...sess.agents.values()].find((a) => a.id === opts.agentID || sess.taskToAgent.get(opts.agentID!) === a.id)?.description ?? 'a gnome'

@@ -118,6 +118,8 @@ export interface Mercenary { name: string; look: Look }
 
 export interface SessionSummary {
   id: string;
+  /** Context window in use after the latest turn (tokens). */
+  context?: { used: number; max: number };
   claudeSessionId?: string;
   buildingId: string;
   characterId: string;
@@ -206,6 +208,12 @@ export interface TermInfo {
   attached: boolean;     // a browser is currently showing it
 }
 
+/** Villager souls: each resident's mood line (emoji first) and who is dreaming (being consolidated). */
+export interface SoulsState {
+  moods: Record<string, string>;
+  dreaming: string[];
+}
+
 /** One MCP server of a session, after a reconnect round. */
 export interface McpServerInfo {
   name: string;
@@ -259,8 +267,9 @@ export type ClientMsg =
   | { t: 'mcp.reconnect'; id: string };
 
 export type ServerMsg =
-  | { t: 'hello'; world: WorldState; sessions: SessionSummary[]; claudeVersion?: string; commands: Record<string, CommandInfo[]>; player?: Record<string, unknown>; tracks?: TrackDef[]; worktrees?: WorktreeInfo[]; visitors?: VisitorInfo[]; terms?: TermInfo[] }
+  | { t: 'hello'; world: WorldState; sessions: SessionSummary[]; claudeVersion?: string; commands: Record<string, CommandInfo[]>; player?: Record<string, unknown>; tracks?: TrackDef[]; worktrees?: WorktreeInfo[]; visitors?: VisitorInfo[]; terms?: TermInfo[]; souls?: SoulsState }
   | { t: 'commands'; id: string; commands: CommandInfo[] }
+  | { t: 'souls'; souls: SoulsState }
   | { t: 'term.data'; termId: string; data: string }
   | { t: 'term.exit'; termId: string; code: number; error?: string; closed?: boolean }
   | { t: 'term.busy'; termId: string; process: string }

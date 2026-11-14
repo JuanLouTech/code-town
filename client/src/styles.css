@@ -572,3 +572,7 @@ textarea.uploading { background: #f3fbf9 linear-gradient(90deg, transparent, #19
 .track-canvas-wrap { display: flex; justify-content: center; margin: 10px 0; }
 .track-canvas { border-radius: 16px; box-shadow: 0 0 0 3px var(--line); outline: none; touch-action: none; }
 .track-canvas:focus { box-shadow: 0 0 0 3px var(--teal); }
+
+/* Context meter in the conversation's top bar. */
+.meta-context.filling { color: #b7791f; font-weight: 900; }
+.meta-context.full { color: #d64545; font-weight: 900; }

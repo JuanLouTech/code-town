@@ -7,6 +7,7 @@ import type { ClientMsg, ServerMsg } from '../shared/protocol.ts';
 import { PlayerStore } from './player.ts';
 import { TrackStore } from './tracks.ts';
 import { SessionManager } from './sessions.ts';
+import { Souls } from './souls.ts';
 import { Terminals } from './terminals.ts';
 import { stopVisitor } from './visitors.ts';
 import { World } from './world.ts';
@@ -44,7 +45,10 @@ try {
 const world = new World(ROOT, DATA_DIR);
 const player = new PlayerStore(DATA_DIR);
 const tracks = new TrackStore(DATA_DIR, (player.all().circuit as { board?: unknown } | undefined)?.board);
-const sessions = new SessionManager(world, CLAUDE_BIN);
+const souls = new Souls(DATA_DIR);
+const sessions = new SessionManager(world, CLAUDE_BIN, souls);
+const soulsState = () => souls.state(world.buildings().flatMap((b) => b.residents.map((r) => r.id)));
+let soulsNow = soulsState();
 const worktrees = new Worktrees(world, DATA_DIR);
 world.watch();
 worktrees.start();
@@ -187,6 +191,16 @@ function send(ws: WebSocket, msg: ServerMsg) {
 const terminals = new Terminals(world, send);
 terminals.worktreesOf = (id) => worktreeDirs(id);
 terminals.onChange = () => broadcast({ t: 'terms', terms: terminals.list() });
+
+// Moods and dreams live in plain files that villagers and consolidation jobs write: poll them.
+if (souls.dir) {
+  setInterval(() => {
+    const next = soulsState();
+    if (JSON.stringify(next) === JSON.stringify(soulsNow)) return;
+    soulsNow = next;
+    broadcast({ t: 'souls', souls: next });
+  }, 5000).unref();
+}
 
 function broadcastTracks() {
   broadcast({ t: 'tracks', tracks: tracks.list() });
@@ -360,7 +374,7 @@ async function route(ws: WebSocket, msg: ClientMsg) {
 wss.on('connection', (ws) => {
   clearTimeout(leaveTimer);
   send(ws, { t: 'hello', world: world.state, sessions: sessions.list(), claudeVersion, commands: sessions.allCommands(), player: player.all(),
-    tracks: tracks.list(), worktrees: worktrees.worktrees, visitors: worktrees.visitors, terms: terminals.list() });
+    tracks: tracks.list(), worktrees: worktrees.worktrees, visitors: worktrees.visitors, terms: terminals.list(), souls: soulsNow });
   // Mailbox shells keep running when the page goes away; a reload re-attaches them.
   ws.on('close', () => terminals.detachFor(ws));
   ws.on('message', (raw) => {
@@ -380,6 +394,7 @@ server.listen(PORT, HOST, () => {
   const buildings = world.buildings().length;
   console.log(`🏝️  Code Town — ${props} properties, ${buildings} buildings from ${ROOT}`);
   console.log(`   Claude Code: ${claudeVersion ?? 'not found (using the SDK bundled binary)'}`);
+  console.log(`   Villager souls: ${souls.dir ?? 'off (create .data/residents to turn them on)'}`);
   console.log(`   Server listening on ${url}${process.env.CODETOWN_DEV ? ` (dev: pages redirect to the Vite client on :${CLIENT_PORT})` : ''}`);
   if (process.argv.includes('--open') && fs.existsSync(DIST)) execFile('open', [url], () => {});
 });

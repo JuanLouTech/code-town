@@ -103,7 +103,8 @@ export function makeRockingChair(color = WOOD) {
 
 // --- Emote bubbles ----------------------------------------------------------------
 
-export type Emote = 'alert' | 'question' | 'error' | 'think' | 'read' | 'write' | 'zzz' | 'note' | 'heart';
+/** `mood:<emoji>` is a villager's own mood; `dream` means their memories are being consolidated. */
+export type Emote = 'alert' | 'question' | 'error' | 'think' | 'read' | 'write' | 'zzz' | 'note' | 'heart' | 'dream' | `mood:${string}`;
 
 const emoteTextures = new Map<Emote, THREE.Texture>();
 
@@ -116,8 +117,9 @@ function emoteTexture(kind: Emote) {
   canvas.height = s;
   const ctx = canvas.getContext('2d')!;
   const big = kind === 'alert' || kind === 'question' || kind === 'error';
-  ctx.fillStyle = big ? (kind === 'alert' ? '#fff7d6' : kind === 'error' ? '#ffe1e1' : '#fff0e0') : '#ffffff';
-  ctx.strokeStyle = big ? (kind === 'alert' ? '#f2a516' : kind === 'error' ? '#e05252' : '#ef7d2d') : '#c9b99a';
+  const dream = kind === 'dream';
+  ctx.fillStyle = dream ? '#2f3d6e' : big ? (kind === 'alert' ? '#fff7d6' : kind === 'error' ? '#ffe1e1' : '#fff0e0') : '#ffffff';
+  ctx.strokeStyle = dream ? '#a9b8ff' : big ? (kind === 'alert' ? '#f2a516' : kind === 'error' ? '#e05252' : '#ef7d2d') : '#c9b99a';
   ctx.lineWidth = 7;
   ctx.beginPath();
   ctx.arc(s / 2, s / 2 - 8, 48, 0, Math.PI * 2);
@@ -130,9 +132,18 @@ function emoteTexture(kind: Emote) {
   ctx.fill();
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  const glyph: Record<Emote, string> = {
-    alert: '!', question: '!', error: '!', think: '💭', read: '📖', write: '🔨', zzz: '💤', note: '♪', heart: '💗',
+  const glyph: Record<string, string> = {
+    alert: '!', question: '!', error: '!', think: '💭', read: '📖', write: '🔨', zzz: '💤', note: '♪', heart: '💗', dream: '🌙',
   };
+  if (dream) {
+    // A night sky: a few stars around the moon.
+    ctx.fillStyle = '#fff6c9';
+    for (const [x, y, r] of [[30, 34, 4], [96, 30, 3], [100, 78, 4], [34, 86, 3]]) {
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
   if (big) {
     ctx.fillStyle = ctx.strokeStyle;
     ctx.font = `900 76px ${FONT}`;
@@ -140,7 +151,7 @@ function emoteTexture(kind: Emote) {
     ctx.font = `56px ${FONT}`;
     ctx.fillStyle = '#6b5a45';
   }
-  ctx.fillText(glyph[kind], s / 2, s / 2 - 4);
+  ctx.fillText(kind.startsWith('mood:') ? [...kind.slice(5)].slice(0, 8).join('') : glyph[kind], s / 2, s / 2 - 4);
   tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   emoteTextures.set(kind, tex);

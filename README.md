@@ -130,12 +130,32 @@ Every house has a mailbox. Walk up to it and press **E**, press **T** anywhere i
 | `CODETOWN_CLIENT_PORT` | `3667` | Vite dev client port (`npm run dev`) |
 | `CODETOWN_DATA` | `./.data` | Where lot placement, resident names, your progress (`player.json`) and dropped files (`uploads/`) are stored |
 | `CLAUDE_BIN` | `which claude` | Claude Code executable |
+| `CODETOWN_SOULS` | `.data/residents`, if it exists | Folder for villager souls (see below); setting it turns them on |
 
 Lot placement is persistent: new folders get the nearest free spot and existing ones stay put. Ask Timber to rearrange them, or delete `.data/world.json` to re-plan the island.
 
 Rearranging (Timber → *Rearrange the island*) opens the map: pick a property with WASD / arrows, **E** to lift it, move it (it trades places and the island re-packs, always compact), **E** to set it down. Dashed squares are empty lots you can move into; **C** closes all the gaps. On a town, **Space** switches to moving its houses (town hall included) between the town's lots.
 
 Dropping or pasting a file into a reply box puts its path in the message, like the Claude Code terminal. Browsers don't tell pages where a dropped file lives, so the file is copied to `.data/uploads/` (kept for a week) and that copy's path is used.
+
+### Villager souls (optional)
+
+Give each resident their own personality and memory. Create `.data/residents/` (or a symlink to wherever you
+want the files, or set `CODETOWN_SOULS`) and every villager gets a folder there, `<house>-<seat>/`:
+
+- `SOUL.md`: who they are. The villager writes it themselves the first time they wake up.
+- `journal.md`: one-line notes they append when something is worth remembering.
+- `MEMORY.md`: long-term memory, for you or a nightly job of your own to distil from the journal.
+- `mood`: one emoji (and maybe a few words) the villager sets when their mood shifts. It floats above them while
+  they're idle and shows next to their name.
+
+If a job of yours rewrites the souls (say, a nightly pass that distils journals into memories), have it create a
+`.dreaming` file in the souls folder (everyone) or in one villager's folder while it runs: those villagers go back to
+their porch and doze with a 🌙 bubble, so you know not to disturb them. Markers older than two hours are ignored.
+
+The soul, the memory and the last 20 journal lines go into the villager's system prompt (capped at a few KB), and
+they may read and write their own folder without asking. Hired helpers are just passing through and get none. Nothing
+here is committed: it all lives under `.data/` or wherever you point it.
 
 ## Architecture
 

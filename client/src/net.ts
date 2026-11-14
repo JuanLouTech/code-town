@@ -1,5 +1,5 @@
 import type {
-  ClientMsg, CommandInfo, HistoryItem, McpServerInfo, ServerMsg, SessionSummary, StartOptions, TermInfo, TranscriptEntry, VisitorInfo, WorktreeDetail,
+  ClientMsg, CommandInfo, HistoryItem, McpServerInfo, ServerMsg, SessionSummary, SoulsState, StartOptions, TermInfo, TranscriptEntry, VisitorInfo, WorktreeDetail,
   WorktreeInfo, WorldState,
 } from '../../shared/protocol.ts';
 
@@ -15,6 +15,7 @@ export class Store {
   worktrees: WorktreeInfo[] = [];
   visitors: VisitorInfo[] = [];
   terms: TermInfo[] = [];
+  souls: SoulsState = { moods: {}, dreaming: [] };
   private listeners = new Set<Listener>();
 
   on(fn: Listener) {
@@ -32,6 +33,10 @@ export class Store {
         this.worktrees = msg.worktrees ?? [];
         this.visitors = msg.visitors ?? [];
         this.terms = msg.terms ?? [];
+        this.souls = msg.souls ?? { moods: {}, dreaming: [] };
+        break;
+      case 'souls':
+        this.souls = msg.souls;
         break;
       case 'terms':
         this.terms = msg.terms;

@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { AgentInfo, Building, Look, Resident, SessionSummary, Species, VisitorInfo, WorldState } from '../../../shared/protocol.ts';
+import type { AgentInfo, Building, Look, Resident, SessionSummary, SoulsState, Species, VisitorInfo, WorldState } from '../../../shared/protocol.ts';
 import { Character, type Action } from './character.ts';
 import type { Effects } from './effects.ts';
 import { PITCH, attentionSpot, frameFace, frameOf, frameToWorld, lotSpots, plazaLayout, route, type Occupancy } from './layout.ts';
@@ -143,6 +143,8 @@ export class Director {
   private world!: WorldState;
   private occ!: Occupancy;
   private sessions = new Map<string, SessionSummary>();
+  /** Villager souls (moods, who is dreaming); set by the app. */
+  souls: () => SoulsState = () => ({ moods: {}, dreaming: [] });
   private chairs = new Map<string, THREE.Object3D>(); // residentId -> chair pivot
   private lastPlan = 0;
   onSpeak?: (actor: Actor) => void;
@@ -238,6 +240,20 @@ export class Director {
     this.lastPlan = 0;
   }
 
+  isDreaming(a: Actor) {
+    return a.kind === 'resident' && this.souls().dreaming.includes(a.id);
+  }
+
+  /** The villager's mood line (emoji first), if their soul has one. */
+  moodOf(a: Actor): string | undefined {
+    return a.kind === 'resident' ? this.souls().moods[a.id] : undefined;
+  }
+
+  private moodEmote(a: Actor): Emote | null {
+    const emoji = this.moodOf(a)?.split(/\s+/)[0];
+    return emoji ? `mood:${emoji}` : null;
+  }
+
   sessionOf(actor: Actor): SessionSummary | undefined {
     if (actor.kind === 'mercenary') return actor.sessionId ? this.sessions.get(actor.sessionId) : undefined;
     if (actor.kind !== 'resident') return undefined;
@@ -314,6 +330,8 @@ export class Director {
       else if (s.status === 'starting' || s.status === 'working') type = 'work';
       else if (s.status === 'waiting' || s.unread) type = 'attention';
       else type = 'wander';
+      // Dreaming (memories being consolidated): back to the porch, unless busy with a job.
+      if ((type === 'seat' || type === 'wander') && this.isDreaming(a)) type = 'dream';
       states.set(a, { type, s });
       if (a.building && type === 'work') push(work, a.building.id, a);
       if (a.building && type === 'attention') push(attention, a.building.id, a);
@@ -340,8 +358,10 @@ export class Director {
       const spots = lotSpots(b.role);
       let goal: Goal;
       let emote: Emote | null = null;
-      if (type === 'seat') {
+      if (type === 'seat' || type === 'dream') {
         goal = this.seatGoal(a);
+        const mood = this.moodEmote(a);
+        emote = type === 'dream' ? 'dream' : mood && Math.sin(t * 0.3 + hashStr(a.id)) > 0.2 ? mood : null;
       } else if (type === 'leave') {
         goal = {
           key: 'leave', pos: plaza.officeDoor.clone(), face: Math.PI, action: 'wave',
@@ -373,7 +393,8 @@ export class Director {
             onArrive: () => (a.idleUntil = a.now + 3 + Math.random() * 5),
           };
         }
-        emote = Math.sin(t * 0.4 + hashStr(a.id)) > 0.85 ? 'note' : null;
+        const mood = this.moodEmote(a);
+        emote = Math.sin(t * 0.4 + hashStr(a.id)) > 0.85 ? 'note' : mood && Math.sin(t * 0.3 + hashStr(a.id)) > 0.2 ? mood : null;
       }
       if (a.goal?.key !== goal.key) {
         a.speed = type === 'attention' ? 4.8 : a.kind === 'mercenary' ? 3.8 : 3.4;
@@ -467,7 +488,9 @@ export class Director {
       if (a.kind === 'resident' && a.goal?.key === 'seat' && a.arrived) {
         const chair = this.chairs.get(a.id);
         if (chair) {
-          chair.rotation.x = Math.sin(t * 1.6 + a.voice * 3) * 0.1;
+          // Dreamers rock slow and gentle.
+          const dreaming = a.char.emote.kind === 'dream';
+          chair.rotation.x = Math.sin(t * (dreaming ? 0.7 : 1.6) + a.voice * 3) * (dreaming ? 0.05 : 0.1);
           a.char.rock = chair.rotation.x;
         }
       }

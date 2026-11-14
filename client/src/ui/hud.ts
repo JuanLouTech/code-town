@@ -171,7 +171,8 @@ export class Hud {
       const row = h('div', { class: 'srow', title: s.title },
         h('div', { class: 'face' }, SPECIES_EMOJI[actor?.look.species ?? 'human']),
         h('div', { class: 'who' },
-          h('div', { class: 'name' }, actor?.name ?? s.mercenary?.name ?? 'Villager'),
+          h('div', { class: 'name', title: (actor && this.island.director.moodOf(actor)) || '' },
+            `${actor?.name ?? s.mercenary?.name ?? 'Villager'}${actor && this.island.director.moodOf(actor) ? ` ${this.island.director.moodOf(actor)!.split(/\s+/)[0]}` : ''}`),
           h('div', { class: 'where' }, `${s.buildingId.split('/').pop()}${gnomes ? ` · 🧙 ${gnomes} gnome${gnomes > 1 ? 's' : ''}` : ''}`),
           h('div', { class: 'thread' }, s.title)),
         h('span', { class: `status-chip st-${st}` }, STATUS_LABEL[st]));
@@ -229,9 +230,12 @@ export class Hud {
       tag.className = 'tag' + (attn ? ' attn' : '') + (a.kind === 'gnome' ? ' gnome' : '');
       const sub = a.kind === 'gnome'
         ? (a.agent?.mode === 'write' ? 'working' : 'reading')
-        : s ? STATUS_LABEL[statusOf(s)] : a.kind === 'npc' ? '' : a.building?.name.split('/').pop() ?? '';
+        : s ? STATUS_LABEL[statusOf(s)] : this.island.director.isDreaming(a) ? '🌙 dreaming… let them be'
+        : a.kind === 'npc' ? '' : a.building?.name.split('/').pop() ?? '';
+      const mood = this.island.director.moodOf(a);
       tag.innerHTML = '';
-      tag.append(a.name);
+      tag.append(mood ? `${a.name} ${mood.split(/\s+/)[0]}` : a.name);
+      tag.title = mood ?? '';
       if (sub) tag.append(h('span', { class: 'sub' }, sub));
       tag.style.transform = `translate(${x}px, ${y}px) translate(-50%, -100%)`;
       tag.style.display = 'block';

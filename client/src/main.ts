@@ -29,6 +29,7 @@ const store = new Store();
 const net = new Net(store);
 const saves = new Saves(net);
 const island = new Island(document.getElementById('game')!);
+island.director.souls = () => store.souls;
 const settings = loadSettings();
 applySettings(settings, island);
 const voice = new Voice();

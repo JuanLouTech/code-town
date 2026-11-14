@@ -55,6 +55,16 @@ function codeify(s: string) {
   return escapeHtml(s).replace(/`([^`]+)`/g, '<code>$1</code>');
 }
 
+/** How full the context window is, e.g. `🫙 42% · 84k/200k`, turning amber then red as it fills. */
+function contextPill(c: { used: number; max: number }) {
+  const pct = Math.min(100, Math.round((c.used / c.max) * 100));
+  const k = (n: number) => (n >= 1e6 ? `${+(n / 1e6).toFixed(1)}M` : `${Math.round(n / 1000)}k`);
+  return h('span', {
+    class: `meta-context${pct >= 85 ? ' full' : pct >= 60 ? ' filling' : ''}`,
+    title: `Context in use: ${c.used.toLocaleString()} of ${c.max.toLocaleString()} tokens`,
+  }, `🫙 ${pct}% · ${k(c.used)}/${k(c.max)}`);
+}
+
 /** Single-quotes `s` for a POSIX shell. */
 function shellQuote(s: string) {
   return `'${s.replace(/'/g, `'\\''`)}'`;
@@ -627,6 +637,7 @@ export class Flows {
         s.effort ? `⚡ ${s.effort}` : '',
         s.worktree || /\.claude\/worktrees\//.test(s.cwd) ? `🌿 ${s.cwd.split('/').pop()}` : '',
         `💰 $${s.costUsd.toFixed(2)}`,
+        s.context ? contextPill(s.context) : '',
         // Which job this is, when a villager has several open in the same repo.
         title ? h('span', { class: 'meta-title', title }, `📝 ${title}`) : '',
         s.agents.filter((a) => a.status === 'running').length ? `🧙 ${s.agents.filter((a) => a.status === 'running').length}` : '',
