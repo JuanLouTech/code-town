@@ -279,6 +279,30 @@ textarea, input, select { font-family: var(--font); color: var(--ink); }
   border: none; background: var(--cream); box-shadow: var(--shadow); border-radius: 999px; padding: 7px 14px; font-weight: 900; font-size: 13px;
 }
 .letter-chip:hover { background: var(--yellow); }
+.letter-count {
+  display: inline-grid; place-items: center; min-width: 18px; height: 18px; margin-left: 6px; padding: 0 5px;
+  border-radius: 999px; background: var(--yellow); color: var(--ink); font-size: 11px; font-weight: 900; vertical-align: 1px;
+}
+.letter-chip:hover .letter-count { background: #fffaf0; }
+.letter-tabs { flex: 0 1 auto; min-width: 0; max-width: 55%; display: flex; align-items: center; gap: 4px; overflow: hidden; }
+.letter-tab {
+  flex: 0 1 auto; min-width: 34px; max-width: 120px; display: flex; align-items: center; gap: 2px;
+  height: 26px; padding: 0 3px 0 9px; border-radius: 999px; background: #f3ead6; color: var(--ink-soft);
+  font-family: var(--mono); font-size: 11px; font-weight: 700; cursor: pointer;
+}
+.letter-tab:hover { background: #ece0c4; }
+.letter-tab.active { background: var(--yellow); color: var(--ink); }
+.letter-tab-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.letter-tab-x {
+  flex: none; border: none; background: transparent; color: inherit; width: 18px; height: 18px; padding: 0;
+  border-radius: 50%; font-size: 13px; line-height: 1; font-weight: 900; opacity: 0.6;
+}
+.letter-tab-x:hover { background: #fffaf0; opacity: 1; }
+.letter-tab-new {
+  flex: none; border: 2px dashed #eadcc0; background: transparent; color: var(--ink-soft); width: 26px; height: 26px; padding: 0;
+  border-radius: 50%; font-weight: 900; font-size: 15px; line-height: 1;
+}
+.letter-tab-new:hover { background: var(--yellow); border-color: var(--yellow); color: var(--ink); }
 .dialog-text b, .dialog-text strong { color: var(--teal-dark); }
 .dialog-text code { font-family: var(--mono); font-size: 0.85em; background: #f3ead6; padding: 1px 6px; border-radius: 6px; }
 .dialog-detail {

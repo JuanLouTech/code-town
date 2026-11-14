@@ -8,6 +8,7 @@ import { PlayerStore } from './player.ts';
 import { TrackStore } from './tracks.ts';
 import { SessionManager } from './sessions.ts';
 import { Terminals } from './terminals.ts';
+import { stopVisitor } from './visitors.ts';
 import { World } from './world.ts';
 import { Worktrees } from './worktrees.ts';
 
@@ -185,6 +186,7 @@ function send(ws: WebSocket, msg: ServerMsg) {
 
 const terminals = new Terminals(world, send);
 terminals.worktreesOf = (id) => worktreeDirs(id);
+terminals.onChange = () => broadcast({ t: 'terms', terms: terminals.list() });
 
 function broadcastTracks() {
   broadcast({ t: 'tracks', tracks: tracks.list() });
@@ -284,6 +286,26 @@ async function route(ws: WebSocket, msg: ClientMsg) {
     case 'term.escape':
       terminals.escape(msg.termId);
       break;
+    case 'term.attach':
+      terminals.attach(ws, msg.termId, msg.cols, msg.rows);
+      break;
+    case 'mcp.reconnect':
+      try {
+        send(ws, { t: 'mcp.reconnected', id: msg.id, servers: await sessions.reconnectMcp(msg.id) });
+      } catch (err) {
+        send(ws, { t: 'mcp.reconnected', id: msg.id, servers: [], error: (err as Error).message });
+      }
+      break;
+    case 'visitor.stop': {
+      let error: string | undefined;
+      try {
+        error = await stopVisitor(worktrees, msg.sessionId);
+      } catch (err) {
+        error = (err as Error).message;
+      }
+      send(ws, { t: 'visitor.stopped', sessionId: msg.sessionId, error });
+      break;
+    }
     case 'exit': {
       terminals.closeAll();
       const stopped = sessions.stopAll();
@@ -338,8 +360,9 @@ async function route(ws: WebSocket, msg: ClientMsg) {
 wss.on('connection', (ws) => {
   clearTimeout(leaveTimer);
   send(ws, { t: 'hello', world: world.state, sessions: sessions.list(), claudeVersion, commands: sessions.allCommands(), player: player.all(),
-    tracks: tracks.list(), worktrees: worktrees.worktrees, visitors: worktrees.visitors });
-  ws.on('close', () => terminals.closeFor(ws));
+    tracks: tracks.list(), worktrees: worktrees.worktrees, visitors: worktrees.visitors, terms: terminals.list() });
+  // Mailbox shells keep running when the page goes away; a reload re-attaches them.
+  ws.on('close', () => terminals.detachFor(ws));
   ws.on('message', (raw) => {
     let msg: ClientMsg;
     try {

@@ -6,10 +6,10 @@ import { EventEmitter } from 'node:events';
 import {
   getSessionInfo, query,
   type CanUseTool, type Options, type PermissionResult, type PermissionUpdate, type Query,
-  type SDKMessage, type SDKUserMessage,
+  type SDKMessage, type SDKUserMessage, type SlashCommand,
 } from '@anthropic-ai/claude-agent-sdk';
 import type {
-  AgentInfo, Building, ClientMsg, CommandInfo, HistoryItem, PendingQuestion, PendingRequest, SessionSummary,
+  AgentInfo, Building, ClientMsg, CommandInfo, HistoryItem, McpServerInfo, PendingQuestion, PendingRequest, SessionSummary,
   StartOptions, TranscriptEntry,
 } from '../shared/protocol.ts';
 import { hash, mercenaryLook, mercenaryName } from './names.ts';
@@ -128,6 +128,8 @@ class Session {
 
 export class SessionManager extends EventEmitter {
   private sessions = new Map<string, Session>();
+  /** Each building's latest slash-command list, so a new villager's "/" menu isn't empty before its first turn. */
+  private lastCommands = new Map<string, CommandInfo[]>();
   private resolver: PathResolver;
 
   constructor(private world: World, private claudeBin?: string) {
@@ -247,6 +249,8 @@ export class SessionManager extends EventEmitter {
     };
     const sess = new Session(summary, { building, opts, append, worktree });
     this.sessions.set(id, sess);
+    sess.commands = this.lastCommands.get(building.id) ?? [];
+    if (sess.commands.length) this.emit('commands', id, sess.commands);
 
     if (msg.resume) {
       try {
@@ -465,6 +469,12 @@ export class SessionManager extends EventEmitter {
     this.touch(sess);
   }
 
+  private setCommands(sess: Session, cs: SlashCommand[]) {
+    sess.commands = cs.map((c) => ({ name: c.name, description: c.description, hint: c.argumentHint || undefined }));
+    this.lastCommands.set(sess.s.buildingId, sess.commands);
+    this.emit('commands', sess.s.id, sess.commands);
+  }
+
   private handleSystem(sess: Session, m: any) {
     const s = sess.s;
     switch (m.subtype) {
@@ -474,10 +484,11 @@ export class SessionManager extends EventEmitter {
         s.model = m.model;
         s.permissionMode = m.permissionMode;
         if (s.status === 'starting') s.status = 'working';
-        sess.q?.supportedCommands().then((cs) => {
-          sess.commands = cs.map((c) => ({ name: c.name, description: c.description, hint: c.argumentHint || undefined }));
-          this.emit('commands', s.id, sess.commands);
-        }).catch(() => {});
+        sess.q?.supportedCommands().then((cs) => this.setCommands(sess, cs)).catch(() => {});
+        break;
+      case 'commands_changed':
+        // Skills found mid-session (e.g. in a subfolder): the SDK pushes the whole fresh list.
+        if (Array.isArray(m.commands)) this.setCommands(sess, m.commands);
         break;
       case 'task_started':
         this.startAgent(sess, m.tool_use_id ?? m.task_id, m.task_id, m.description, m.subagent_type, m.is_backgrounded);
@@ -760,6 +771,31 @@ export class SessionManager extends EventEmitter {
     sess.s.unread = false;
     if (sess.s.status === 'done') sess.s.status = 'idle';
     this.touch(sess);
+  }
+
+  /**
+   * Reconnects every MCP server that isn't connected (after a plugin re-auth in a mailbox, say),
+   * so the running session picks up the new credentials without a restart. Returns the final states.
+   */
+  async reconnectMcp(id: string): Promise<McpServerInfo[]> {
+    const sess = this.must(id);
+    if (!sess.alive || !sess.q) throw new Error('That session isn’t running.');
+    const q = sess.q;
+    const before = await q.mcpServerStatus();
+    const errors = new Map<string, string>();
+    await Promise.all(before.filter((s) => s.status === 'failed' || s.status === 'needs-auth' || s.status === 'pending').map(async (s) => {
+      try {
+        await q.reconnectMcpServer(s.name);
+      } catch (err) {
+        errors.set(s.name, (err as Error).message);
+      }
+    }));
+    const after = await q.mcpServerStatus();
+    const servers: McpServerInfo[] = after.map((s) => ({ name: s.name, status: s.status, error: errors.get(s.name) }));
+    const label = (s: McpServerInfo) => `${s.name} ${s.status === 'connected' ? '✅' : s.status === 'disabled' ? '⏸️' : '⚠️ ' + s.status}`;
+    this.addEntry(sess, this.entry('system', servers.length ? `🔌 MCP servers: ${servers.map(label).join(' · ')}` : '🔌 No MCP servers in this session.'));
+    this.touch(sess);
+    return servers;
   }
 
   async setMode(id: string, mode: string) {

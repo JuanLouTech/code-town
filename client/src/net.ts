@@ -1,5 +1,5 @@
 import type {
-  ClientMsg, CommandInfo, HistoryItem, ServerMsg, SessionSummary, StartOptions, TranscriptEntry, VisitorInfo, WorktreeDetail,
+  ClientMsg, CommandInfo, HistoryItem, McpServerInfo, ServerMsg, SessionSummary, StartOptions, TermInfo, TranscriptEntry, VisitorInfo, WorktreeDetail,
   WorktreeInfo, WorldState,
 } from '../../shared/protocol.ts';
 
@@ -14,6 +14,7 @@ export class Store {
   claudeVersion?: string;
   worktrees: WorktreeInfo[] = [];
   visitors: VisitorInfo[] = [];
+  terms: TermInfo[] = [];
   private listeners = new Set<Listener>();
 
   on(fn: Listener) {
@@ -30,6 +31,10 @@ export class Store {
         this.claudeVersion = msg.claudeVersion;
         this.worktrees = msg.worktrees ?? [];
         this.visitors = msg.visitors ?? [];
+        this.terms = msg.terms ?? [];
+        break;
+      case 'terms':
+        this.terms = msg.terms;
         break;
       case 'worktrees':
         this.worktrees = msg.worktrees;
@@ -124,6 +129,8 @@ export class Net {
       case 'worktree.detail': return `wt:${msg.detail.path}`;
       case 'worktree.removed': return `wtrm:${msg.path}`;
       case 'track.saved': return `track:${msg.reqId}`;
+      case 'visitor.stopped': return `visitorStop:${msg.sessionId}`;
+      case 'mcp.reconnected': return `mcp:${msg.id}`;
       default: return undefined;
     }
   }
@@ -184,6 +191,19 @@ export class Net {
   async removeWorktree(path: string, force: boolean): Promise<string | undefined> {
     const res = await this.request<Extract<ServerMsg, { t: 'worktree.removed' }>>(`wtrm:${path}`, { t: 'worktree.remove', path, force });
     return res.error;
+  }
+
+  /** Ends a visitor's Claude Code process in its terminal; resolves to an error message, if any. */
+  async stopVisitor(sessionId: string): Promise<string | undefined> {
+    const res = await this.request<Extract<ServerMsg, { t: 'visitor.stopped' }>>(`visitorStop:${sessionId}`, { t: 'visitor.stop', sessionId }, 15_000);
+    return res.error;
+  }
+
+  /** Reconnects a session's MCP servers; resolves to their states, or throws the server's error. */
+  async reconnectMcp(id: string): Promise<McpServerInfo[]> {
+    const res = await this.request<Extract<ServerMsg, { t: 'mcp.reconnected' }>>(`mcp:${id}`, { t: 'mcp.reconnect', id }, 60_000);
+    if (res.error) throw new Error(res.error);
+    return res.servers;
   }
 
   async build(parentId: string | null, name: string, git: boolean) {

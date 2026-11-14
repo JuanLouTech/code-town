@@ -3,6 +3,10 @@ export interface CommandInfo {
   description?: string;
   hint?: string;
   local?: boolean;
+  /** Interactive-only CLI command: the island runs it in a mailbox terminal. */
+  terminal?: boolean;
+  /** Always run in the terminal, even when the SDK lists the command (it can't do OAuth logins headless). */
+  force?: boolean;
 }
 
 /** Commands the island handles itself (the CLI doesn't offer them in SDK mode). */
@@ -10,7 +14,28 @@ export const LOCAL_COMMANDS: CommandInfo[] = [
   { name: 'btw', hint: '<question>', description: 'Ask a quick side question without interrupting the job (answered from context, no tools)', local: true },
   { name: 'stop', description: 'Interrupt what they are doing right now', local: true },
   { name: 'mailbox', description: 'Open a terminal (mailbox) in this folder', local: true },
+  { name: 'reconnect', description: 'Reconnect the MCP servers (after re-authenticating a plugin in the mailbox)', local: true },
 ];
+
+const T = ' · opens in a mailbox terminal';
+
+/** Interactive TUI commands the SDK doesn't offer: the island runs `claude "/<name>"` in a mailbox. */
+export const TERMINAL_COMMANDS: CommandInfo[] = [
+  { name: 'plugin', description: `Manage plugins and re-authenticate their MCP servers${T}`, force: true },
+  { name: 'mcp', description: `MCP server status and auth${T}`, force: true },
+  { name: 'login', description: `Sign in to your Anthropic account${T}`, force: true },
+  { name: 'logout', description: `Sign out of your Anthropic account${T}`, force: true },
+  { name: 'config', description: `Open the Claude Code settings${T}` },
+  { name: 'permissions', description: `Manage allow and deny rules for tools${T}` },
+  { name: 'hooks', description: `Manage hooks for tool events${T}` },
+  { name: 'doctor', description: `Check the health of your Claude Code install${T}` },
+  { name: 'status', description: `Show version, model, account and connectivity${T}` },
+  { name: 'terminal-setup', description: `Set up Shift+Enter for newlines in your terminal${T}` },
+  { name: 'ide', description: `Manage IDE integrations${T}` },
+  { name: 'theme', description: `Change the colour theme${T}` },
+  { name: 'vim', description: `Toggle vim editing mode${T}` },
+  { name: 'keybindings', description: `Customise keyboard shortcuts${T}` },
+].map((c) => ({ ...c, local: true, terminal: true }));
 
 /** Autocomplete popup for `/commands` above a textarea. */
 export class SlashMenu {
@@ -68,7 +93,7 @@ export class SlashMenu {
       if (c.description) {
         const d = document.createElement('div');
         d.className = 'slash-desc';
-        d.textContent = (c.local ? '🏝️ ' : '') + c.description;
+        d.textContent = (c.terminal ? '📮 ' : c.local ? '🏝️ ' : '') + c.description;
         row.append(d);
       }
       row.addEventListener('mousedown', (e) => {

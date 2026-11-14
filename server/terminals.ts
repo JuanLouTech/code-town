@@ -1,21 +1,67 @@
+import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import pty, { type IPty } from 'node-pty';
 import type { WebSocket } from 'ws';
-import type { ServerMsg } from '../shared/protocol.ts';
+import type { ServerMsg, TermInfo } from '../shared/protocol.ts';
 import type { World } from './world.ts';
+
+/** How much raw output each terminal keeps for replaying when a browser (re)attaches. */
+const SCROLLBACK_BYTES = 200 * 1024;
+/** How often the foreground process ("claude", "vim"…) is re-checked for the letter labels. */
+const POLL_MS = 4000;
 
 interface Term {
   p: IPty;
-  ws: WebSocket;
   shell: string;
+  ws?: WebSocket;        // the browser showing it; undefined while detached
+  buildingId: string;
+  cwd: string;
+  startedAt: number;
+  buf: string[];
+  bytes: number;
 }
 
-/** Real shells (PTYs) behind each house's mailbox, for commands that need a human (sudo, prompts…). */
+/**
+ * Ends a letter's shell and everything running in it. Under zsh job control a foreground job
+ * (`claude`, `sleep`…) has its own process group, so the shell's group isn't enough: everything
+ * on the PTY's device is signalled too (`pkill -t`), which also catches jobs that ignore SIGHUP.
+ */
+function killTree(p: IPty) {
+  const pid = p.pid;
+  const tty = ((p as unknown as { ptsName?: string }).ptsName ?? '').replace(/^\/dev\//, '');
+  const signal = (sig: 'HUP' | 'KILL') => {
+    try {
+      process.kill(-pid, `SIG${sig}`);
+    } catch {
+      try {
+        if (sig === 'HUP') p.kill();
+      } catch {
+        // already gone
+      }
+    }
+    if (tty) execFile('pkill', [`-${sig}`, '-t', tty], () => {});
+  };
+  signal('HUP');
+  setTimeout(() => signal('KILL'), 1500).unref();
+}
+
+/**
+ * Real shells (PTYs) behind each house's mailbox, for commands that need a human (sudo, prompts…).
+ * They outlive the browser tab: a reload detaches them, and the page re-attaches by termId.
+ */
 export class Terminals {
   private terms = new Map<string, Term>();
+  private signature = '';
 
-  constructor(private world: World, private send: (ws: WebSocket, msg: ServerMsg) => void) {}
+  /** Fired when a terminal opens, closes, exits, (de)attaches or changes foreground process. */
+  onChange?: () => void;
+
+  constructor(private world: World, private send: (ws: WebSocket, msg: ServerMsg) => void) {
+    setInterval(() => {
+      if (this.terms.size || this.signature) this.changed(false);
+    }, POLL_MS).unref();
+  }
 
   /** Extra folders a building's terminal may open in: its git worktrees, wherever they live. */
   worktreesOf: (buildingId: string) => string[] = () => [];
@@ -49,12 +95,77 @@ export class Terminals {
       this.send(ws, { t: 'term.exit', termId, code: 1, error: (err as Error).message });
       return;
     }
-    this.terms.set(termId, { p, ws, shell: path.basename(shell) });
-    p.onData((data) => this.send(ws, { t: 'term.data', termId, data }));
-    p.onExit(({ exitCode }) => {
-      if (this.terms.get(termId)?.p === p) this.terms.delete(termId);
-      this.send(ws, { t: 'term.exit', termId, code: exitCode });
+    const t: Term = { p, ws, shell: path.basename(shell), buildingId, cwd: dir, startedAt: Date.now(), buf: [], bytes: 0 };
+    this.terms.set(termId, t);
+    p.onData((data) => {
+      t.buf.push(data);
+      t.bytes += Buffer.byteLength(data);
+      while (t.bytes > SCROLLBACK_BYTES && t.buf.length > 1) t.bytes -= Buffer.byteLength(t.buf.shift()!);
+      if (t.ws) this.send(t.ws, { t: 'term.data', termId, data });
     });
+    p.onExit(({ exitCode }) => {
+      const mine = this.terms.get(termId)?.p === p;
+      if (mine) this.terms.delete(termId);
+      if (t.ws) this.send(t.ws, { t: 'term.exit', termId, code: exitCode });
+      if (mine) this.changed();
+    });
+    this.changed();
+  }
+
+  /** A browser (a reloaded tab, or another one) takes a running terminal over and gets its scrollback. */
+  attach(ws: WebSocket, termId: string, cols: number, rows: number) {
+    const t = this.terms.get(termId);
+    if (!t) {
+      this.send(ws, { t: 'term.exit', termId, code: 1, error: 'That letter is gone.' });
+      return;
+    }
+    if (t.ws && t.ws !== ws && t.ws.readyState === t.ws.OPEN) this.send(t.ws, { t: 'term.detached', termId });
+    t.ws = ws;
+    this.resize(termId, cols, rows);
+    this.send(ws, { t: 'term.attached', termId, data: t.buf.join('') });
+    this.changed();
+  }
+
+  /** The browser went away (reload, closed tab): its terminals keep running, unwatched. */
+  detachFor(ws: WebSocket) {
+    let any = false;
+    for (const t of this.terms.values()) {
+      if (t.ws === ws) {
+        t.ws = undefined;
+        any = true;
+      }
+    }
+    if (any) this.changed();
+  }
+
+  list(): TermInfo[] {
+    return [...this.terms].map(([termId, t]) => ({
+      termId,
+      buildingId: t.buildingId,
+      cwd: t.cwd,
+      startedAt: t.startedAt,
+      fg: this.foreground(t),
+      attached: Boolean(t.ws && t.ws.readyState === t.ws.OPEN),
+    }));
+  }
+
+  /** The process in the foreground of the shell ("claude", "vim"…), or the shell's own name when idle. */
+  private foreground(t: Term) {
+    let fg = '';
+    try {
+      fg = path.basename(t.p.process ?? '').replace(/^-/, '');
+    } catch {
+      fg = t.shell;
+    }
+    return !fg || fg === 'login' ? t.shell : fg;
+  }
+
+  /** Tells the listener, unless `force` is off and nothing it would show has changed. */
+  private changed(force = true) {
+    const signature = JSON.stringify(this.list().map((i) => [i.termId, i.fg, i.attached]));
+    if (!force && signature === this.signature) return;
+    this.signature = signature;
+    this.onChange?.();
   }
 
   /**
@@ -65,21 +176,13 @@ export class Terminals {
   escape(termId: string) {
     const t = this.terms.get(termId);
     if (!t) return;
-    let fg = '';
-    try {
-      fg = path.basename(t.p.process ?? '').replace(/^-/, '');
-    } catch {
-      fg = t.shell;
-    }
-    if (!fg || fg === t.shell || fg === 'login') {
+    const fg = this.foreground(t);
+    if (fg === t.shell) {
       this.terms.delete(termId);
-      try {
-        t.p.kill();
-      } catch {
-        // already gone
-      }
-      this.send(t.ws, { t: 'term.exit', termId, code: 0, closed: true });
-    } else {
+      killTree(t.p);
+      if (t.ws) this.send(t.ws, { t: 'term.exit', termId, code: 0, closed: true });
+      this.changed();
+    } else if (t.ws) {
       this.send(t.ws, { t: 'term.busy', termId, process: fg });
     }
   }
@@ -100,20 +203,15 @@ export class Terminals {
     const t = this.terms.get(termId);
     if (!t) return;
     this.terms.delete(termId);
-    try {
-      t.p.kill();
-    } catch {
-      // already gone
-    }
-  }
-
-  closeFor(ws: WebSocket) {
-    for (const [id, t] of this.terms) if (t.ws === ws) this.close(id);
+    killTree(t.p);
+    this.changed();
   }
 
   closeAll(): number {
     const n = this.terms.size;
-    for (const id of [...this.terms.keys()]) this.close(id);
+    for (const t of this.terms.values()) killTree(t.p);
+    this.terms.clear();
+    if (n) this.changed();
     return n;
   }
 }

@@ -13,6 +13,8 @@ const ACTIVE_MS = 3 * 60_000;
 const PROJECTS = path.join(os.homedir(), '.claude', 'projects');
 /** How long the island remembers its own Claude session ids (so their transcripts aren't mistaken for visitors). */
 const OWNED_TTL_MS = 24 * 60 * 60_000;
+/** How long a visitor we sent home stays hidden (its transcript still looks fresh for ACTIVE_MS). */
+const DISMISSED_MS = 10 * 60_000;
 
 function git(cwd: string, args: string[], timeout = 8000): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -27,7 +29,7 @@ function git(cwd: string, args: string[], timeout = 8000): Promise<string> {
 const quiet = <T,>(p: Promise<T>, fallback: T) => p.catch(() => fallback);
 
 /** Claude Code keeps each folder's transcripts in ~/.claude/projects/<path with every non-alphanumeric as ->. */
-function projectDir(cwd: string) {
+export function projectDir(cwd: string) {
   return path.join(PROJECTS, cwd.replace(/[^a-zA-Z0-9]/g, '-'));
 }
 
@@ -54,6 +56,7 @@ export class Worktrees extends EventEmitter {
   private signature = '';
   private owned = new Map<string, number>();
   private ownedFile: string;
+  private dismissed = new Map<string, number>();
 
   constructor(private world: World, dataDir: string) {
     super();
@@ -77,6 +80,11 @@ export class Worktrees extends EventEmitter {
     } catch {
       // best effort
     }
+  }
+
+  /** A visitor whose process we stopped: don't show them again while their transcript still looks fresh. */
+  dismiss(sessionId: string) {
+    this.dismissed.set(sessionId, Date.now());
   }
 
   start() {
@@ -173,6 +181,7 @@ export class Worktrees extends EventEmitter {
   /** Recently written transcripts in a repo or worktree that no island session owns. */
   private async findVisitors(worktrees: WorktreeInfo[]): Promise<VisitorInfo[]> {
     const now = Date.now();
+    for (const [id, at] of this.dismissed) if (now - at > DISMISSED_MS) this.dismissed.delete(id);
     const dirs = [
       ...this.world.buildings().map((b) => ({ cwd: b.path, buildingId: b.id })),
       ...worktrees.map((w) => ({ cwd: w.path, buildingId: w.buildingId })),
@@ -187,7 +196,7 @@ export class Worktrees extends EventEmitter {
       }
       for (const f of files) {
         const sessionId = f.slice(0, -'.jsonl'.length);
-        if (this.owned.has(sessionId)) continue;
+        if (this.owned.has(sessionId) || this.dismissed.has(sessionId)) continue;
         let at: number;
         try {
           at = fs.statSync(path.join(projectDir(d.cwd), f)).mtimeMs;

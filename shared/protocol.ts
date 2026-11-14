@@ -196,6 +196,23 @@ export interface VisitorInfo {
   title?: string;
 }
 
+/** A live mailbox terminal (PTY) on the server. They outlive the browser tab and can be re-attached. */
+export interface TermInfo {
+  termId: string;
+  buildingId: string;
+  cwd: string;
+  startedAt: number;
+  fg: string;            // foreground process name ("zsh", "claude", "vim"…)
+  attached: boolean;     // a browser is currently showing it
+}
+
+/** One MCP server of a session, after a reconnect round. */
+export interface McpServerInfo {
+  name: string;
+  status: 'connected' | 'failed' | 'needs-auth' | 'pending' | 'disabled';
+  error?: string;        // why its reconnect failed
+}
+
 export interface WorktreeDetail {
   path: string;
   status: string[];      // `git status --short`
@@ -236,14 +253,22 @@ export type ClientMsg =
   | { t: 'term.input'; termId: string; data: string }
   | { t: 'term.resize'; termId: string; cols: number; rows: number }
   | { t: 'term.close'; termId: string }
-  | { t: 'term.escape'; termId: string };
+  | { t: 'term.escape'; termId: string }
+  | { t: 'term.attach'; termId: string; cols: number; rows: number }
+  | { t: 'visitor.stop'; sessionId: string }
+  | { t: 'mcp.reconnect'; id: string };
 
 export type ServerMsg =
-  | { t: 'hello'; world: WorldState; sessions: SessionSummary[]; claudeVersion?: string; commands: Record<string, CommandInfo[]>; player?: Record<string, unknown>; tracks?: TrackDef[]; worktrees?: WorktreeInfo[]; visitors?: VisitorInfo[] }
+  | { t: 'hello'; world: WorldState; sessions: SessionSummary[]; claudeVersion?: string; commands: Record<string, CommandInfo[]>; player?: Record<string, unknown>; tracks?: TrackDef[]; worktrees?: WorktreeInfo[]; visitors?: VisitorInfo[]; terms?: TermInfo[] }
   | { t: 'commands'; id: string; commands: CommandInfo[] }
   | { t: 'term.data'; termId: string; data: string }
   | { t: 'term.exit'; termId: string; code: number; error?: string; closed?: boolean }
   | { t: 'term.busy'; termId: string; process: string }
+  | { t: 'term.attached'; termId: string; data: string }   // answer to term.attach: `data` replays the scrollback
+  | { t: 'term.detached'; termId: string }                 // another browser took this terminal over
+  | { t: 'terms'; terms: TermInfo[] }                      // the live terminals changed (open/close/exit/attach/foreground)
+  | { t: 'visitor.stopped'; sessionId: string; error?: string }
+  | { t: 'mcp.reconnected'; id: string; servers: McpServerInfo[]; error?: string }
   | { t: 'world'; world: WorldState }
   | { t: 'session'; session: SessionSummary }
   | { t: 'sessionRemoved'; id: string }

@@ -14,7 +14,7 @@ import { escapeHtml, mdElement } from './ui/markdown.ts';
 import { fileDrop, filePaste } from './ui/drop.ts';
 import { scrollKeyLabel } from './ui/keys.ts';
 import { h, type CloseReason, type Panel } from './ui/panel.ts';
-import { LOCAL_COMMANDS, SlashMenu, type CommandInfo } from './ui/slash.ts';
+import { LOCAL_COMMANDS, SlashMenu, TERMINAL_COMMANDS, type CommandInfo } from './ui/slash.ts';
 import type { Mailboxes } from './ui/terminal.ts';
 import type { Pockets } from './ui/pockets.ts';
 import { COLOR_NAMES, HATS, KART, SHIRTS } from './game/catalog.ts';
@@ -55,6 +55,11 @@ function codeify(s: string) {
   return escapeHtml(s).replace(/`([^`]+)`/g, '<code>$1</code>');
 }
 
+/** Single-quotes `s` for a POSIX shell. */
+function shellQuote(s: string) {
+  return `'${s.replace(/'/g, `'\\''`)}'`;
+}
+
 /** Which "screen" of the live conversation a session state calls for. */
 function viewKey(s: SessionSummary, asideSeen: number): string {
   if (s.status === 'waiting' && s.pending) return `p:${s.pending.id}`;
@@ -88,10 +93,15 @@ export class Flows {
     });
   }
 
+  /**
+   * Island commands, the terminal-only ones that must bypass the SDK (logins), the session's own
+   * (SDK) commands, then the remaining terminal-only ones the SDK lacks.
+   */
   commandsFor(id: string): CommandInfo[] {
     const seen = new Set<string>();
     const out: CommandInfo[] = [];
-    for (const c of [...LOCAL_COMMANDS, ...(this.app.store.commands.get(id) ?? [])]) {
+    const forced = TERMINAL_COMMANDS.filter((c) => c.force);
+    for (const c of [...LOCAL_COMMANDS, ...forced, ...(this.app.store.commands.get(id) ?? []), ...TERMINAL_COMMANDS]) {
       if (seen.has(c.name)) continue;
       seen.add(c.name);
       out.push(c);
@@ -155,10 +165,58 @@ export class Flows {
     }
   }
 
-  private mailbox(actor: Actor, sessionId?: string) {
+  private mailbox(actor: Actor, sessionId?: string, run?: string) {
     const s = sessionId ? this.app.store.sessions.get(sessionId) : undefined;
     const b = actor.building ?? this.app.store.world?.properties.flatMap((p) => p.buildings).find((x) => x.id === s?.buildingId);
-    if (b) this.app.mailboxes.open(b, s?.cwd);
+    if (b) this.app.mailboxes.open(b, s?.cwd, run ? { run } : undefined);
+  }
+
+  /**
+   * Routes a typed message that may be a slash command. Resolves true when the island
+   * handled it (nothing to send), false when it should go to the session.
+   * `tell` shows the player a note (a bubble line or a toast, depending on where they typed).
+   */
+  private async runCommand(actor: Actor, id: string, text: string, tell: (msg: string) => void | Promise<void>): Promise<boolean> {
+    const m = text.match(/^\/([\w:.-]+)(?=\s|$)/);
+    if (!m) return false;
+    const name = m[1].toLowerCase();
+    if (name === 'mailbox') {
+      this.mailbox(actor, id);
+      return true;
+    }
+    if (name === 'reconnect') {
+      await tell(await this.reconnectMcp(id));
+      return true;
+    }
+    if (name === 'btw' || name === 'stop') return false;
+    const sdk = this.app.store.commands.get(id) ?? [];
+    const has = (list: CommandInfo[]) => list.some((c) => c.name.toLowerCase() === name);
+    const terminal = TERMINAL_COMMANDS.find((c) => c.name === name);
+    if (terminal && (terminal.force || !has(sdk))) {
+      this.mailbox(actor, id, `claude ${shellQuote(text)}`);
+      await tell(`📮 /${name} needs a real terminal, so I opened a mailbox and ran it there. When you're done, press 🔌 Reconnect (or type /reconnect) so I pick up the new credentials without restarting.`);
+      return true;
+    }
+    if (sdk.length && !has(this.commandsFor(id))) {
+      await tell(`🤔 /${name} isn't available from the island. If it's a Claude Code terminal command, open a mailbox (T) and run \`claude "/${name}"\` there.`);
+      return true;
+    }
+    return false;
+  }
+
+  /** Asks the server to reconnect the session's MCP servers; returns a line to show the player. */
+  private async reconnectMcp(id: string): Promise<string> {
+    try {
+      const servers = await this.app.net.reconnectMcp(id);
+      if (!servers.length) return '🔌 This session has no MCP servers to reconnect.';
+      const bad = servers.filter((s) => s.status !== 'connected' && s.status !== 'disabled');
+      const list = servers.map((s) => `${s.name} ${s.status === 'connected' ? '✅' : s.status === 'disabled' ? '⏸️' : `⚠️ ${s.status}`}`).join(' · ');
+      if (!bad.length) return `🔌 All plugged in: ${list}`;
+      const why = bad.filter((s) => s.error).map((s) => `${s.name}: ${s.error}`).join('; ');
+      return `🔌 ${list}.${why ? ` (${why})` : ''} If one still needs auth, run /plugin in the mailbox and try again.`;
+    } catch (err) {
+      return `😅 ${(err as Error).message}`;
+    }
   }
 
   // --- residents -----------------------------------------------------------------
@@ -248,10 +306,7 @@ export class Flows {
     const { dialog, net } = this.app;
     const text = await dialog.input({ placeholder, commands: () => this.commandsFor(id) });
     if (!text) return null;
-    if (/^\/mailbox\b/i.test(text)) {
-      this.mailbox(actor, id);
-      return null;
-    }
+    if (await this.runCommand(actor, id, text, (m) => dialog.say(m, { md: true }))) return null;
     net.send({ t: 'send', id, text });
     if (!/^\/(btw|stop)\b/i.test(text) && !isBang(text)) {
       await this.waitSession(id, (s) => s.status === 'working' || s.status === 'starting' || s.status === 'waiting', 1500);
@@ -268,6 +323,7 @@ export class Flows {
     const tools = () => dialog.setTools([
       { label: '📖 Conversation', key: 'R', onClick: () => { this.wantExpand = true; dialog.interrupt(); } },
       { label: '📮 Mailbox', key: 'T', onClick: () => this.mailbox(actor, id) },
+      { label: '🔌 Reconnect', key: 'C', onClick: () => void this.reconnectMcp(id).then((m) => this.app.hud.toast(m)) },
     ]);
     tools();
     let asideSeen = store.sessions.get(id)?.aside?.ts ?? 0;
@@ -525,6 +581,7 @@ export class Flows {
     const stop = h('button', { class: 'btn' }, '✋ Interrupt');
     const end = h('button', { class: 'btn danger' }, '🌾 End session');
     const mail = h('button', { class: 'btn' }, '📮 Mailbox');
+    const plug = h('button', { class: 'btn', title: 'Reconnect the MCP servers, e.g. after re-authenticating a plugin in the mailbox' }, '🔌 Reconnect');
     const mode = h('select', { class: 'btn small', title: 'Permission mode' }) as HTMLSelectElement;
     for (const o of PERMISSION_CHOICES.filter((x) => x.value)) mode.append(h('option', { value: o.value }, `🔐 ${o.label}`));
 
@@ -532,11 +589,9 @@ export class Flows {
       const v = text.value.trim();
       if (!v) return;
       text.value = '';
-      if (/^\/mailbox\b/i.test(v)) {
-        this.mailbox(actor, id);
-        return;
-      }
-      net.send({ t: 'send', id, text: v });
+      void this.runCommand(actor, id, v, (m) => this.app.hud.toast(m)).then((handled) => {
+        if (!handled) net.send({ t: 'send', id, text: v });
+      });
     };
     send.addEventListener('click', doSend);
     text.addEventListener('keydown', (e) => {
@@ -548,6 +603,10 @@ export class Flows {
     });
     stop.addEventListener('click', () => net.send({ t: 'interrupt', id }));
     mail.addEventListener('click', () => this.mailbox(actor, id));
+    plug.addEventListener('click', () => {
+      plug.setAttribute('disabled', '');
+      void this.reconnectMcp(id).then((m) => this.app.hud.toast(m)).finally(() => plug.removeAttribute('disabled'));
+    });
     end.addEventListener('click', () => {
       net.send({ t: 'close', id });
       panel.close('close');
@@ -609,7 +668,7 @@ export class Flows {
     const footEl = h('div', {}, pendingSlot,
       h('div', { class: 'composer' }, text, h('div', { class: 'row' }, send)),
       h('div', { class: 'dialog-compose-hint' }, `${scrollKeyLabel()} to scroll · drop or paste files to attach their path`),
-      h('div', { class: 'row conv-actions' }, mode, mail, h('div', { class: 'spacer' }), stop, end));
+      h('div', { class: 'row conv-actions' }, mode, mail, plug, h('div', { class: 'spacer' }), stop, end));
     for (const zone of [bodyEl, footEl]) fileDrop(zone, () => text, toast);
 
     return new Promise<CloseReason>((resolve) => {
@@ -994,10 +1053,26 @@ export class Flows {
       (v.title ? `\n\nWorking on: *${escapeHtml(v.title)}*` : ''), [
       { label: '🏝️ Bring this conversation onto the island', value: 'bring' },
       { label: '📮 Open a mailbox here', value: 'mail' },
+      { label: '🛑 Send them home', value: 'stop', hint: 'end their Claude Code process' },
       { label: '👋 Carry on!', value: 'bye' },
     ], { cancel: 'bye', md: true });
     if (c === 'mail') {
       this.app.mailboxes.open(b, v.cwd);
+      return;
+    }
+    if (c === 'stop') {
+      const sure = await dialog.ask('⚠️ This ends their Claude Code process in the terminal, even mid-turn. The conversation stays on disk and can be resumed later.', [
+        { label: '🛑 Yes, send them home', value: 'yes' },
+        { label: '🤔 Never mind', value: 'no' },
+      ], { cancel: 'no' });
+      if (sure !== 'yes') return;
+      let error: string | undefined;
+      try {
+        error = await net.stopVisitor(v.sessionId);
+      } catch (err) {
+        error = (err as Error).message;
+      }
+      await dialog.say(error ? `😅 ${escapeHtml(error)}` : '🎒 Off they go. Their conversation is still in the notebook if you ever want to pick it up.');
       return;
     }
     if (c !== 'bring') {
