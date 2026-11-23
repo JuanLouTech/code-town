@@ -76,7 +76,7 @@ export class Hud {
   setHint(driving: boolean) {
     this.hint.innerHTML = driving
       ? '<kbd>W</kbd>/<kbd>S</kbd> drive · <kbd>A</kbd>/<kbd>D</kbd> steer · <kbd>Space</kbd> + steer drift · <kbd>E</kbd> get out · <kbd>K</kbd> park · <kbd>M</kbd> map · <kbd>Esc</kbd> leave'
-      : '<kbd>WASD</kbd> move · <kbd>Shift</kbd> run · <kbd>Space</kbd> jump · <kbd>E</kbd> talk · <kbd>T</kbd> mailbox · <kbd>M</kbd> map · <kbd>Tab</kbd>/<kbd>V</kbd> villagers · <kbd>I</kbd> pockets · <kbd>O</kbd> options · <kbd>Esc</kbd> leave · scroll to zoom';
+      : '<kbd>WASD</kbd> move · <kbd>Shift</kbd> run · <kbd>Space</kbd> jump · <kbd>E</kbd> talk · <kbd>T</kbd> mailbox · <kbd>B</kbd> tasks · <kbd>M</kbd> map · <kbd>Tab</kbd>/<kbd>V</kbd> villagers · <kbd>I</kbd> pockets · <kbd>O</kbd> options · <kbd>Esc</kbd> leave · scroll to zoom';
   }
 
   /** Shows the island's time (the debug time override moves it too). */

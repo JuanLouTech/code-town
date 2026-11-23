@@ -63,7 +63,6 @@ export function lotSpots(role: Building['role']) {
       { x: 5.4, z: 4.0, face: FACE_LEFT + 0.5 },
       { x: 3.9, z: 2.6, face: FACE_FRONT },
       { x: 4.2, z: 6.2, face: FACE_FRONT + 0.4 },
-      { x: 6.4, z: 2.4, face: FACE_LEFT + 0.2 },
       { x: 1.6, z: 2.4, face: FACE_RIGHT - 0.2 },
     ],
     attention: [

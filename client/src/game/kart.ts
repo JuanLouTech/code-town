@@ -109,14 +109,15 @@ export class Kart {
     // Chassis, nose and side pods.
     mb.box(1.25, 0.18, 2.1, '#3b3b44', [0, 0.28, 0]);
     mb.box(1.05, 0.32, 1.2, c, [0, 0.46, -0.15]);
-    mb.box(0.8, 0.26, 0.7, c, [0, 0.42, 0.85], [-0.25, 0, 0]);
+    mb.box(0.8, 0.26, 0.7, c, [0, 0.42, 0.85], [0.25, 0, 0]); // slopes down towards the front
     mb.box(1.35, 0.2, 0.34, '#2b2b33', [0, 0.32, 1.12]);
     for (const s of [-1, 1]) mb.box(0.22, 0.26, 0.9, c, [s * 0.66, 0.4, -0.1]);
     // Seat, steering column and wheel, spoiler.
     mb.box(0.6, 0.12, 0.55, '#2b2b33', [0, 0.66, -0.35]);
     mb.box(0.6, 0.55, 0.12, '#2b2b33', [0, 0.9, -0.62], [-0.2, 0, 0]);
     mb.cyl(0.035, 0.035, 0.5, '#555555', [0, 0.72, 0.38], [-0.9, 0, 0], 6);
-    mb.add(new THREE.TorusGeometry(0.17, 0.035, 6, 14), '#2b2b33', [0, 0.9, 0.24], [-0.9, 0, 0]);
+    // The wheel sits square on the top of the column, its face towards the driver.
+    mb.add(new THREE.TorusGeometry(0.17, 0.035, 6, 14), '#2b2b33', [0, 0.88, 0.18], [Math.PI / 2 - 0.9, 0, 0]);
     for (const s of [-0.4, 0.4]) mb.box(0.06, 0.4, 0.06, '#555555', [s, 0.72, -1.0]);
     mb.box(1.2, 0.08, 0.34, c, [0, 0.94, -1.02]);
     mb.box(0.36, 0.2, 0.02, '#ffffff', [0, 0.46, 1.3]);

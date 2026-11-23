@@ -73,6 +73,9 @@ export class Island {
   private farms = new Map<string, Farm>();
   private houses: { mesh: THREE.Mesh; pos: THREE.Vector3; halfWidth: number; clock?: TowerClock }[] = [];
   mailboxes: { building: Building; pos: THREE.Vector3; flag: THREE.Object3D }[] = [];
+  /** Each yard's task corkboard, and the town square's notice board. */
+  taskBoards: { building: Building; pos: THREE.Vector3 }[] = [];
+  noticeBoard?: THREE.Vector3;
   private openMail = new Set<string>();
   private growth: Record<string, number> = {};
   private seenTools = new Map<string, number>();
@@ -109,6 +112,7 @@ export class Island {
     }
     this.farms.clear();
     this.mailboxes = [];
+    this.taskBoards = [];
     this.houses = [];
 
     const colliders: Collider[] = [];
@@ -121,6 +125,7 @@ export class Island {
     const plaza = buildPlaza(world);
     this.statics.add(plaza.group);
     colliders.push(...plaza.colliders);
+    this.noticeBoard = plaza.notice;
 
     const chairs = new Map<string, THREE.Object3D>();
     const chimneys = new Map<string, THREE.Vector3[]>();
@@ -136,6 +141,7 @@ export class Island {
         if (!b) continue;
         if (lot.farm) this.farms.set(b.id, lot.farm);
         if (lot.mailbox) this.mailboxes.push({ building: b, ...lot.mailbox });
+        if (lot.board) this.taskBoards.push({ building: b, pos: lot.board.pos });
         chimneys.set(b.id, lot.chimneys);
         for (const ch of lot.chairs) {
           const r = b.residents.find((x) => x.seat === ch.seat);
@@ -209,6 +215,22 @@ export class Island {
       }
     }
     return best ? { mailbox: best, score: bestScore } : undefined;
+  }
+
+  /** The task board within reach: a yard's corkboard (with its building) or the town's notice board. */
+  nearestTaskBoard(pos: THREE.Vector3, facing: number, reach = 2.1): { building?: Building; score: number } | undefined {
+    const fx = Math.sin(facing), fz = Math.cos(facing);
+    let best: { building?: Building; score: number } | undefined;
+    const consider = (p: THREE.Vector3, building?: Building, r = reach) => {
+      const dx = p.x - pos.x, dz = p.z - pos.z;
+      const d = Math.hypot(dx, dz);
+      if (d > r) return;
+      const score = d - ((dx * fx + dz * fz) / Math.max(d, 0.01)) * 0.6;
+      if (!best || score < best.score) best = { building, score };
+    };
+    for (const t of this.taskBoards) consider(t.pos, t.building);
+    if (this.noticeBoard) consider(this.noticeBoard, undefined, 2.4);
+    return best;
   }
 
   /** Crop growth per building (restored from the save). */

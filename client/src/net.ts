@@ -2,6 +2,7 @@ import type {
   ClientMsg, CommandInfo, HistoryItem, McpServerInfo, ServerMsg, SessionSummary, SoulsState, StartOptions, TermInfo, TranscriptEntry, VisitorInfo, WorktreeDetail,
   WorktreeInfo, WorldState,
 } from '../../shared/protocol.ts';
+import type { Board, BoardColumn, TaskDraft } from '../../shared/tasks.ts';
 
 type Listener = (msg: ServerMsg) => void;
 
@@ -16,6 +17,8 @@ export class Store {
   visitors: VisitorInfo[] = [];
   terms: TermInfo[] = [];
   souls: SoulsState = { moods: {}, dreaming: [] };
+  /** Task boards by building id (undefined until a server that has them says hello). */
+  boards?: Map<string, Board>;
   private listeners = new Set<Listener>();
 
   on(fn: Listener) {
@@ -34,6 +37,10 @@ export class Store {
         this.visitors = msg.visitors ?? [];
         this.terms = msg.terms ?? [];
         this.souls = msg.souls ?? { moods: {}, dreaming: [] };
+        this.boards = msg.boards ? new Map(msg.boards.map((b) => [b.buildingId, b])) : undefined;
+        break;
+      case 'board':
+        (this.boards ??= new Map()).set(msg.board.buildingId, msg.board);
         break;
       case 'souls':
         this.souls = msg.souls;
@@ -134,6 +141,7 @@ export class Net {
       case 'worktree.detail': return `wt:${msg.detail.path}`;
       case 'worktree.removed': return `wtrm:${msg.path}`;
       case 'track.saved': return `track:${msg.reqId}`;
+      case 'task.saved': return `task:${msg.reqId}`;
       case 'visitor.stopped': return `visitorStop:${msg.sessionId}`;
       case 'mcp.reconnected': return `mcp:${msg.id}`;
       default: return undefined;
@@ -161,6 +169,28 @@ export class Net {
       this.waiting.set(key, { resolve: (m) => (clearTimeout(timer), resolve(m as T)), reject: fail });
       this.send(msg);
     });
+  }
+
+  /** Creates (no id) or updates a task on a building's board; resolves to its id. */
+  async saveTask(buildingId: string, task: TaskDraft): Promise<string> {
+    const reqId = Math.random().toString(36).slice(2);
+    const res = await this.request<Extract<ServerMsg, { t: 'task.saved' }>>(`task:${reqId}`, { t: 'task.save', reqId, buildingId, task }, 15_000);
+    if (!res.id) throw new Error(res.error ?? 'Couldn’t save the task.');
+    return res.id;
+  }
+
+  /** Adds a comment to a task. */
+  async commentTask(buildingId: string, id: string, author: string, text: string) {
+    const reqId = Math.random().toString(36).slice(2);
+    const res = await this.request<Extract<ServerMsg, { t: 'task.saved' }>>(`task:${reqId}`, { t: 'task.comment', reqId, buildingId, id, author, text }, 15_000);
+    if (res.error) throw new Error(res.error);
+  }
+
+  /** Replaces a board's columns; `moves` sends tasks from removed columns elsewhere. */
+  async setColumns(buildingId: string, columns: BoardColumn[], moves?: Record<string, string>) {
+    const reqId = Math.random().toString(36).slice(2);
+    const res = await this.request<Extract<ServerMsg, { t: 'task.saved' }>>(`task:${reqId}`, { t: 'board.columns', reqId, buildingId, columns, moves }, 15_000);
+    if (res.error) throw new Error(res.error);
   }
 
   /** Saves a kart track as a new version file; resolves to its id. */

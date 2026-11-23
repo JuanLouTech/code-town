@@ -22,6 +22,7 @@ import { IslandMap } from './ui/map.ts';
 import { Panel, h } from './ui/panel.ts';
 import { Mailboxes } from './ui/terminal.ts';
 import { Pockets } from './ui/pockets.ts';
+import { Boards } from './ui/board.ts';
 import { Activities, type Activity, type DayState } from './game/activities.ts';
 
 const ui = document.getElementById('ui')!;
@@ -41,6 +42,8 @@ const mailboxes = new Mailboxes(ui, net, store);
 mailboxes.onChange = (open) => island.setOpenMailboxes(open);
 mailboxes.onToast = (text) => hud.toast(text);
 dialog.onToast = (text) => hud.toast(text, 'error');
+const boards = new Boards(panel, store, net);
+boards.onToast = (text, level) => hud.toast(text, level);
 const pockets = new Pockets(saves);
 const activities = new Activities(island);
 island.engine.scene.add(activities.group);
@@ -217,6 +220,7 @@ function handle(msg: Parameters<Parameters<Store['on']>[0]>[0]) {
     case 'hello': {
       applySaves(msg.player);
       if (msg.tracks) tracks.setList(msg.tracks);
+      boards.refresh();
       if (!lastWorld || lastWorld.version !== msg.world.version) setWorld(msg.world);
       island.setSessions(msg.sessions);
       refreshOutside();
@@ -257,6 +261,9 @@ function handle(msg: Parameters<Parameters<Store['on']>[0]>[0]) {
       break;
     case 'tracks':
       tracks.setList(msg.tracks);
+      break;
+    case 'board':
+      boards.refresh(msg.board.buildingId);
       break;
     case 'sessionRemoved':
       island.removeSession(msg.id);
@@ -345,6 +352,7 @@ type Focus =
   | { kind: 'mail'; building: import('../../shared/protocol.ts').Building }
   | { kind: 'activity'; activity: Activity }
   | { kind: 'kart' }
+  | { kind: 'board'; building?: import('../../shared/protocol.ts').Building }
   | { kind: 'pumpkin'; wt: import('../../shared/protocol.ts').WorktreeInfo }
   | { kind: 'fair'; spot: FairSpot };
 let focus: Focus | undefined;
@@ -360,6 +368,10 @@ function interact(f: Focus | undefined) {
   if (f.kind === 'actor') talkTo(f.actor);
   else if (f.kind === 'mail') mailboxes.open(f.building);
   else if (f.kind === 'kart') garage.enter();
+  else if (f.kind === 'board') {
+    if (f.building) boards.openBoard(f.building);
+    else boards.openTown();
+  }
   else if (f.kind === 'pumpkin') void flows.pumpkin(f.wt);
   else activities.start(f.activity);
 }
@@ -375,6 +387,13 @@ window.addEventListener('keydown', (e) => {
   if (target === dialog) dialog.scrollText(dir * 70);
   else (target as HTMLElement).scrollBy({ top: dir * 90 });
 }, true);
+
+/** B on the island: the task board of the yard you're standing in, or the town's notice board. */
+function boardHere() {
+  const b = island.buildingAt(island.player.pos.x, island.player.pos.z);
+  if (b) boards.openBoard(b);
+  else boards.openTown();
+}
 
 /** T on the island: the mailbox of the property you're standing in. */
 function mailboxHere() {
@@ -404,6 +423,7 @@ window.addEventListener('keydown', (e) => {
     else if (e.code === 'KeyR' && panel.minimizable) panel.close('minimize');
     else if (e.code === 'KeyI' && panel.kind === 'pockets') panel.close();
     else if (e.code === 'KeyO' && panel.kind === 'options') panel.close();
+    else if (e.code === 'KeyB' && panel.kind === 'board') panel.close();
     return;
   }
   if (map.isOpen) {
@@ -430,12 +450,12 @@ window.addEventListener('keydown', (e) => {
     return;
   }
   // Mid-race only driving counts: no map travel, mailboxes, pockets or lists.
-  if (funfair.racing && ['KeyM', 'KeyT', 'KeyI', 'KeyO', 'Tab', 'KeyV', 'KeyK', 'KeyE', 'Enter'].includes(e.code)) {
+  if (funfair.racing && ['KeyM', 'KeyT', 'KeyB', 'KeyI', 'KeyO', 'Tab', 'KeyV', 'KeyK', 'KeyE', 'Enter'].includes(e.code)) {
     e.preventDefault();
     return;
   }
   // Holding a key down must not repeat these (hop, get in and out, talk…).
-  if (e.repeat && ['Space', 'KeyE', 'Enter', 'KeyK', 'KeyT', 'KeyM', 'KeyI', 'KeyO', 'Tab', 'KeyV'].includes(e.code)) {
+  if (e.repeat && ['Space', 'KeyE', 'Enter', 'KeyK', 'KeyT', 'KeyB', 'KeyM', 'KeyI', 'KeyO', 'Tab', 'KeyV'].includes(e.code)) {
     e.preventDefault();
     return;
   }
@@ -459,6 +479,10 @@ window.addEventListener('keydown', (e) => {
       break;
     case 'KeyT':
       mailboxHere();
+      break;
+    case 'KeyB':
+      if (garage.driving) garage.exit();
+      boardHere();
       break;
     case 'KeyI':
       void pockets.open(panel);
@@ -615,6 +639,7 @@ island.engine.onTick((dt, t) => {
   const act = blocked || actor || mail || p.driving ? undefined : activities.find(p.pos, p.facing);
   const fairSpot = blocked ? undefined : funfair.spotAt(p.pos);
   const pumpkin = blocked || p.driving || actor || mail ? undefined : island.pumpkins.nearest(p.pos);
+  const tb = blocked || p.driving || mail ? undefined : island.nearestTaskBoard(p.pos, p.facing);
   garage.update(dt);
   funfair.update(dt);
   if (activities.busy) {
@@ -626,6 +651,9 @@ island.engine.onTick((dt, t) => {
   } else if (pumpkin) {
     focus = { kind: 'pumpkin', wt: pumpkin.wt };
     hud.setPrompt(`🎃 Worktree · ${pumpkin.wt.branch ?? 'detached HEAD'}`);
+  } else if (tb && (!actor || tb.score < actor.pos.distanceTo(p.pos) - 0.4)) {
+    focus = { kind: 'board', building: tb.building };
+    hud.setPrompt(tb.building ? `📋 Task board · ${tb.building.name.split('/').pop()}` : '📋 Town notice board · every project');
   } else if (!blocked && !actor && !mail && garage.near(p.pos)) {
     focus = { kind: 'kart' };
     hud.setPrompt('🏎️ Get in the kart');

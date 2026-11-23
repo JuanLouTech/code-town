@@ -25,6 +25,8 @@ export interface PanelOptions {
   body: HTMLElement;
   foot?: HTMLElement;
   form?: boolean;
+  /** Uses (nearly) the whole screen width, e.g. for a kanban board. */
+  wide?: boolean;
   /** Adds a "back to chat" button; Esc then minimizes instead of closing. */
   minimizable?: boolean;
   headButtons?: HTMLElement[];
@@ -54,7 +56,7 @@ export class Panel {
     const prev = this.onClose;
     this.onClose = undefined;
     prev?.('close');
-    this.panel.className = 'panel' + (o.form ? ' form' : '');
+    this.panel.className = 'panel' + (o.form ? ' form' : '') + (o.wide ? ' wide' : '');
     this.panel.innerHTML = '';
     const x = h('button', { class: 'x', title: o.minimizable ? 'Close and walk away' : 'Close (Esc)' }, '✕');
     x.addEventListener('click', () => this.close('close'));

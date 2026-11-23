@@ -5,6 +5,7 @@ import { execFile, execFileSync } from 'node:child_process';
 import { WebSocket, WebSocketServer } from 'ws';
 import type { ClientMsg, ServerMsg } from '../shared/protocol.ts';
 import { PlayerStore } from './player.ts';
+import { TaskStore } from './tasks.ts';
 import { TrackStore } from './tracks.ts';
 import { SessionManager } from './sessions.ts';
 import { Souls } from './souls.ts';
@@ -47,11 +48,13 @@ const player = new PlayerStore(DATA_DIR);
 const tracks = new TrackStore(DATA_DIR, (player.all().circuit as { board?: unknown } | undefined)?.board);
 const souls = new Souls(DATA_DIR);
 const sessions = new SessionManager(world, CLAUDE_BIN, souls);
+const tasks = new TaskStore(world);
 const soulsState = () => souls.state(world.buildings().flatMap((b) => b.residents.map((r) => r.id)));
 let soulsNow = soulsState();
 const worktrees = new Worktrees(world, DATA_DIR);
 world.watch();
 worktrees.start();
+tasks.watch();
 
 // Browsers may only talk to us from the game's own pages (blocks cross-site WebSocket hijacking).
 const ALLOWED_ORIGINS = new Set([
@@ -201,6 +204,8 @@ if (souls.dir) {
     broadcast({ t: 'souls', souls: next });
   }, 5000).unref();
 }
+
+tasks.onChange = (board) => broadcast({ t: 'board', board });
 
 function broadcastTracks() {
   broadcast({ t: 'tracks', tracks: tracks.list() });
@@ -361,6 +366,36 @@ async function route(ws: WebSocket, msg: ClientMsg) {
       tracks.addTime(msg.id, msg.run);
       broadcastTracks();
       break;
+    case 'task.save':
+      try {
+        const id = tasks.save(msg.buildingId, msg.task);
+        send(ws, { t: 'task.saved', reqId: msg.reqId, id });
+      } catch (err) {
+        send(ws, { t: 'task.saved', reqId: msg.reqId, error: (err as Error).message });
+      }
+      break;
+    case 'task.delete':
+      tasks.delete(msg.buildingId, msg.id);
+      break;
+    case 'task.comment':
+      try {
+        tasks.comment(msg.buildingId, msg.id, msg.author, msg.text);
+        send(ws, { t: 'task.saved', reqId: msg.reqId, id: msg.id });
+      } catch (err) {
+        send(ws, { t: 'task.saved', reqId: msg.reqId, error: (err as Error).message });
+      }
+      break;
+    case 'task.uncomment':
+      tasks.uncomment(msg.buildingId, msg.id, Number(msg.index), String(msg.at));
+      break;
+    case 'board.columns':
+      try {
+        tasks.setColumns(msg.buildingId, msg.columns, msg.moves && typeof msg.moves === 'object' ? msg.moves : {});
+        send(ws, { t: 'task.saved', reqId: msg.reqId });
+      } catch (err) {
+        send(ws, { t: 'task.saved', reqId: msg.reqId, error: (err as Error).message });
+      }
+      break;
     case 'save': {
       player.set(msg.key, msg.value);
       // Other open tabs follow along, so none of them overwrites this with an older copy.
@@ -374,7 +409,7 @@ async function route(ws: WebSocket, msg: ClientMsg) {
 wss.on('connection', (ws) => {
   clearTimeout(leaveTimer);
   send(ws, { t: 'hello', world: world.state, sessions: sessions.list(), claudeVersion, commands: sessions.allCommands(), player: player.all(),
-    tracks: tracks.list(), worktrees: worktrees.worktrees, visitors: worktrees.visitors, terms: terminals.list(), souls: soulsNow });
+    tracks: tracks.list(), worktrees: worktrees.worktrees, visitors: worktrees.visitors, terms: terminals.list(), souls: soulsNow, boards: tasks.all() });
   // Mailbox shells keep running when the page goes away; a reload re-attaches them.
   ws.on('close', () => terminals.detachFor(ws));
   ws.on('message', (raw) => {
@@ -408,6 +443,7 @@ async function shutdown() {
   if (n) console.log(`\n🌙 Stopping ${n} session(s) before leaving the island…`);
   world.stop();
   worktrees.stop();
+  tasks.stop();
   player.flush();
   const deadline = Date.now() + 4000;
   while (sessions.liveCount() > 0 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 100));

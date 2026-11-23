@@ -1,5 +1,6 @@
 // Wire protocol shared by the island server and the browser client.
 
+import type { Board, TaskDraft } from './tasks.ts';
 import type { TrackDef, TrackRun } from './tracks.ts';
 
 export type Species =
@@ -257,6 +258,11 @@ export type ClientMsg =
   | { t: 'track.save'; reqId: string; track: Omit<TrackDef, 'id' | 'created' | 'times'> }
   | { t: 'track.delete'; id: string }
   | { t: 'track.time'; id: string; run: TrackRun }
+  | { t: 'task.save'; reqId: string; buildingId: string; task: TaskDraft }
+  | { t: 'task.delete'; buildingId: string; id: string }
+  | { t: 'task.comment'; reqId: string; buildingId: string; id: string; author: string; text: string }
+  | { t: 'task.uncomment'; buildingId: string; id: string; index: number; at: string }
+  | { t: 'board.columns'; reqId: string; buildingId: string; columns: Board['columns']; moves?: Record<string, string> }
   | { t: 'term.open'; termId: string; buildingId: string; cwd?: string; cols: number; rows: number }
   | { t: 'term.input'; termId: string; data: string }
   | { t: 'term.resize'; termId: string; cols: number; rows: number }
@@ -267,7 +273,7 @@ export type ClientMsg =
   | { t: 'mcp.reconnect'; id: string };
 
 export type ServerMsg =
-  | { t: 'hello'; world: WorldState; sessions: SessionSummary[]; claudeVersion?: string; commands: Record<string, CommandInfo[]>; player?: Record<string, unknown>; tracks?: TrackDef[]; worktrees?: WorktreeInfo[]; visitors?: VisitorInfo[]; terms?: TermInfo[]; souls?: SoulsState }
+  | { t: 'hello'; world: WorldState; sessions: SessionSummary[]; claudeVersion?: string; commands: Record<string, CommandInfo[]>; player?: Record<string, unknown>; tracks?: TrackDef[]; worktrees?: WorktreeInfo[]; visitors?: VisitorInfo[]; terms?: TermInfo[]; souls?: SoulsState; boards?: Board[] }
   | { t: 'commands'; id: string; commands: CommandInfo[] }
   | { t: 'souls'; souls: SoulsState }
   | { t: 'term.data'; termId: string; data: string }
@@ -287,6 +293,8 @@ export type ServerMsg =
   | { t: 'player'; key: string; value: unknown }
   | { t: 'tracks'; tracks: TrackDef[] }
   | { t: 'track.saved'; reqId: string; id?: string; error?: string }
+  | { t: 'board'; board: Board }
+  | { t: 'task.saved'; reqId: string; id?: string; error?: string }
   | { t: 'worktree.detail'; detail: WorktreeDetail }
   | { t: 'worktree.removed'; path: string; error?: string }
   | { t: 'historyTranscript'; sessionId: string; entries: TranscriptEntry[] }

@@ -68,6 +68,8 @@ export interface LotObjects {
   chimneys: THREE.Vector3[];
   house?: { mesh: THREE.Mesh; pos: THREE.Vector3; halfWidth: number };
   clock?: TowerClock;
+  /** The yard's task board (a little corkboard by the right-hand fence). */
+  board?: { pos: THREE.Vector3 };
 }
 
 /** The moving hands on a town hall's tower clock. */
@@ -223,7 +225,7 @@ export function buildLot(b: Building | undefined, property: Property, frame: Lot
   collide(6.3, -6.2, 0.35, 0.35);
   if (!main) flowerBed(mb, 4.4, -1.9, 1.5, b.style);
   const pool = [...DECOR];
-  const slots: [number, number][] = main ? [[6.2, -3.2]] : [[5.6, -4.0], [-5.4, -3.6], [6.3, 1.8]];
+  const slots: [number, number][] = main ? [[6.2, -3.2]] : [[5.6, -4.0], [-5.4, -3.6], [6.4, 0.0]];
   for (let i = 0; i < slots.length; i++) {
     if (seeded(b.style, 22 + i, 5) === 0) continue; // some yards stay tidy
     const k = pool.splice(seeded(b.style, 7 + i * 5, pool.length), 1)[0];
@@ -265,6 +267,14 @@ export function buildLot(b: Building | undefined, property: Property, frame: Lot
   group.add(sign);
   collide(spots.sign.x, spots.sign.z, 0.25, 0.25);
 
+  // Task board: a corkboard by the fence, turned towards the yard and the camera.
+  const board = buildCorkboard(b.style);
+  const bx = 6.7, bz = 2.7;
+  board.position.set(bx, 0, bz);
+  board.rotation.y = -0.75;
+  group.add(board);
+  collide(bx, bz, 0.45, 0.45);
+
   let clock: TowerClock | undefined;
   if (house.clock) {
     clock = clockHands(house.clock, frame.mirror);
@@ -272,7 +282,26 @@ export function buildLot(b: Building | undefined, property: Property, frame: Lot
   }
 
   const house_ = { mesh: houseMesh, pos: frameToWorld(frame, hx, house.zc), halfWidth: house.hw };
-  return { group, colliders, chairs, farm, mailbox, chimneys, house: house_, clock };
+  return { group, colliders, chairs, farm, mailbox, chimneys, house: house_, clock, board: { pos: frameToWorld(frame, bx, bz) } };
+}
+
+/** A small standing corkboard with a few pinned notes (facing +z, origin at the ground). */
+function buildCorkboard(seed: number) {
+  const mb = new ModelBuilder();
+  for (const x of [-0.72, 0.72]) mb.box(0.1, 1.85, 0.1, WOOD_DARK, [x, 0.92, -0.02]);
+  mb.box(1.62, 1.04, 0.1, '#8a5b3b', [0, 1.3, 0]);
+  mb.box(1.48, 0.9, 0.04, '#d4a46a', [0, 1.3, 0.05]);
+  mb.box(1.76, 0.1, 0.22, WOOD, [0, 1.88, 0]);
+  const notes = ['#fff9c4', '#ffe0e6', '#e0f0ff', '#e3f6e3', '#f1ebff', '#ffe8c7'];
+  for (let i = 0; i < 5; i++) {
+    const col = i % 3, row = Math.floor(i / 3);
+    const x = -0.46 + col * 0.46 + (((seed >>> (i * 3)) % 5) - 2) * 0.02;
+    const y = 1.5 - row * 0.4;
+    mb.box(0.34, 0.28, 0.02, notes[(seed + i) % notes.length], [x, y, 0.08], [0, 0, ((seed >>> i) % 7 - 3) * 0.04]);
+    mb.sphere(0.03, ['#e8423b', '#5b8fd9', '#58b368'][i % 3], [x, y + 0.1, 0.1], 1, 0);
+  }
+  const m = mesh(mb);
+  return m;
 }
 
 /** The big standing sign that marks a town (a folder holding several repos). */
@@ -322,6 +351,7 @@ export function buildPlaza(world: WorldState) {
   const group = new THREE.Group();
   const colliders: Collider[] = [];
   const collide = (x: number, z: number, hw: number, hd: number) => colliders.push({ x, z, hw, hd });
+  let notice = new THREE.Vector3();
 
   // Tiled floor and a mosaic of rings around the fountain.
   {
@@ -487,12 +517,14 @@ export function buildPlaza(world: WorldState) {
       }
     });
     // Notice board and a little fruit stall.
-    const nb = [L.center.x - 7.5, L.center.z - 1.5];
+    // Mirrors the fruit stall across the square, well clear of the fountain benches.
+    const nb = [L.center.x - 8, L.center.z + 2.5];
     mb.box(0.14, 1.9, 0.14, WOOD_DARK, [nb[0] - 1, 0.95, nb[1]]).box(0.14, 1.9, 0.14, WOOD_DARK, [nb[0] + 1, 0.95, nb[1]]);
     mb.box(2.3, 1.3, 0.12, '#c89b6d', [nb[0], 1.55, nb[1]]);
     for (let i = 0; i < 5; i++) mb.box(0.5, 0.42, 0.02, ['#fff9c4', '#ffe0e6', '#e0f0ff', '#e3f6e3', '#f1ebff'][i], [nb[0] - 0.8 + (i % 3) * 0.8, 1.75 - Math.floor(i / 3) * 0.55, nb[1] + 0.08]);
     mb.gable(2.4, 0.5, 0.3, '#a0714f', '#a0714f', 2.25, 0.15, nb[0], nb[1]);
     collide(nb[0], nb[1], 1.2, 0.3);
+    notice = new THREE.Vector3(nb[0], 0, nb[1] + 0.6);
     const st = [L.center.x + 8, L.center.z + 3];
     mb.box(2.6, 0.9, 1.1, '#c89b6d', [st[0], 0.45, st[1]]);
     for (const dx of [-1.2, 1.2]) mb.box(0.1, 2.3, 0.1, WOOD_DARK, [st[0] + dx, 1.15, st[1] - 0.45]);
@@ -515,5 +547,5 @@ export function buildPlaza(world: WorldState) {
     group.add(title);
   }
 
-  return { group, colliders, layout: L };
+  return { group, colliders, layout: L, notice };
 }

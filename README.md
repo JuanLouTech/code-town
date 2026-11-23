@@ -96,6 +96,32 @@ Every house has a mailbox. Walk up to it and press **E**, press **T** anywhere i
 - **Repo houses:** the *worktree* toggle starts Claude Code with `--worktree`, so the job runs in `.claude/worktrees/codetown-<name>-<id>` on its own `worktree-…` branch. Claude Code leaves these worktrees on disk when the session ends. Clean them up with `git worktree remove` when you're done.
 - **Town halls:** the toggle tells the session to create a worktree per repository before editing anything, so two or three villagers can work in the same town without colliding.
 
+### Task boards 📋
+
+Every house has a kanban board on a little corkboard in its yard. Walk up and press **E**, or press **B** anywhere inside the property. The notice board in the town square (or **B** outside any property) shows every project at once: how many tasks each column has, what's in progress, and a search across all boards.
+
+- **Cards:** drag them between columns, or within a column to set your own order. Click one to edit its title, column, priority, labels, assignee and markdown description.
+- **Finding things:** search matches titles, descriptions and ids; `#label` and `@name` narrow it down. You can sort by your own order, priority, last updated, newest or title, and filter by priority.
+- **Comments:** every task has a comment thread under its description, for notes and progress updates from you and from villagers. New comments by anyone show up live while the task is open, and cards show a 💬 count. Your author name is remembered per browser.
+- **Columns:** they start as *draft, backlog, todo, doing, done, deployed*. **🧱 Columns** adds, renames, reorders or removes them. Removing a column that still has tasks asks where they should go. Hiding a column only affects your own browser; it collapses into a thin strip that shows its count.
+
+Boards are plain files inside each folder, so you, your editor and villagers can all edit them:
+
+```
+<folder>/.codetown/board.json          {"columns": [{"id": "todo", "name": "To do"}, …]}
+<folder>/.codetown/tasks/0007-slug.md  a small header (title, status, priority, labels, assignee, order, created, updated),
+                                       then the description, then the comments
+```
+
+Each comment starts with a marker line, which doesn't show when the markdown is rendered, followed by its text. To add one, append it at the bottom of the file:
+
+```markdown
+<!-- comment author="Maple" at="2026-01-31T12:00:00Z" -->
+Started on this: the drift sound plays, the volume still needs tuning.
+```
+
+A task's `status` is a column id. Files whose status isn't a column show up in an *Unsorted* column, and a file without a header still works (its first `#` heading becomes the title). The first time Code Town writes to a folder's board, it adds `/.codetown/` to the repository's `.git/info/exclude`, so boards stay local and private even in public repos. To commit a board, remove that line. Villagers are told where their board lives and how the files work. They can create tasks, move them (to *deployed* too), assign themselves and comment (they're asked to read a task's comments before working on it and to leave one when they start, get blocked or finish), and the island picks up their edits within a few seconds.
+
 ## Controls
 
 | Key | Action |
@@ -107,6 +133,7 @@ Every house has a mailbox. Walk up to it and press **E**, press **T** anywhere i
 | R | Read the full reply while in a dialog |
 | M | Island map: click, or pick a place with WASD / arrows and press E to travel; T opens that house's mailbox |
 | T | The mailbox (terminal) of the property you're standing in |
+| B | The task board of the property you're standing in, or the town notice board outside one (B again closes it) |
 | Tab / V | Busy villagers list: W/S or ↑/↓ to pick, Enter to travel |
 | K | Hop in / park the go-kart |
 | Scroll | Zoom |
@@ -169,12 +196,13 @@ client/     Vite + three.js: the island, villagers and the cozy game-style UI
 - `server/sessions.ts` runs one `query()` per session with streaming input. It turns SDK events into villager state (status, activity, gnomes) and routes `canUseTool` prompts to the player.
 - `server/resolver.ts` maps a path to its building, following worktrees back to their main repo.
 - `server/terminals.ts` runs mailbox shells on node-pty.
+- `server/tasks.ts` reads, writes and polls the task boards in each folder's `.codetown/` (types in `shared/tasks.ts`).
 - `client/src/game/*` covers the curved-world renderer (with wind sway and night glow), house styles, lot frames, landscape and landmarks, ambient life, minigames, characters and the villager "director".
-- `client/src/ui/*` covers the dialog bubble, notebook, slash menu, mailbox terminals, pockets, forms, HUD and map.
+- `client/src/ui/*` covers the dialog bubble, notebook, slash menu, mailbox terminals, task boards (`board.ts`), pockets, forms, HUD and map.
 
 The server only listens on `127.0.0.1` and rejects WebSocket connections from other origins.
 
-Sessions get a short system-prompt addition telling Claude its final message is shown in a speech bubble, so it opens with a summary.
+Sessions get a short system-prompt addition telling Claude its final message is shown in a speech bubble, so it opens with a summary, and where the folder's task board lives and how its files work.
 
 ## License
 

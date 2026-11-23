@@ -30,6 +30,20 @@ const BASE_APPEND = [
   'Everything else works exactly like a normal Claude Code session.',
 ].join(' ');
 
+function taskBoardNote(dir: string) {
+  return [
+    `Task board: this project's kanban board lives in \`${dir}\` (always this absolute path, even from a worktree; it is local and never committed).`,
+    `\`board.json\` lists the columns in order; a task's \`status\` is a column id. Each task is \`tasks/NNNN-short-slug.md\`: a header between \`---\` lines`,
+    `(\`title\`, \`status\`, \`priority\`: none|low|medium|high|urgent, \`labels: [a, b]\`, \`assignee\`, \`order\`, \`created\`, \`updated\` as ISO times), then a markdown description.`,
+    `You may read, create and move tasks (including to "deployed") when it helps the work or the user asks: number new ones after the highest existing one,`,
+    `set yourself as assignee when you pick one up, and bump \`updated\` when you change one.`,
+    `Tasks can have comments, which is how you and the user leave notes and progress updates on a task: they sit at the end of the task file, after the description,`,
+    `each starting with a marker line \`<!-- comment author="<your name>" at="<ISO time>" -->\` followed by markdown text. Append new comments at the bottom`,
+    `(never rewrite other people's). Read a task's comments before working on it, and leave a short comment when you start, hit a blocker or finish. If the folder doesn't exist yet, create it with \`board.json\` holding`,
+    `the columns draft, backlog, todo, doing, done, deployed, and add \`/.codetown/\` to the repo's \`.git/info/exclude\` so it stays private.`,
+  ].join(' ');
+}
+
 function townWorktreeNote(workspace: string) {
   return [
     'Worktrees: this workspace holds several independent git repositories and other sessions may be working in them at the same time.',
@@ -253,6 +267,7 @@ export class SessionManager extends EventEmitter {
     const resident = mercenary ? undefined : building.residents.find((r) => r.id === characterId);
     const soulDir = resident ? this.souls?.dirFor(resident.id) : undefined;
     if (soulDir && resident) append += '\n\n' + this.souls!.prompt(soulDir, resident.name, resident.look, building);
+    append += '\n\n' + taskBoardNote(path.join(building.path, '.codetown'));
     const sess = new Session(summary, { building, opts, append, worktree, soulDir });
     this.sessions.set(id, sess);
     sess.commands = this.lastCommands.get(building.id) ?? [];
