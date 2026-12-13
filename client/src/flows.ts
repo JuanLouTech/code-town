@@ -667,7 +667,7 @@ export class Flows {
 
     const entries = store.entries.get(id);
     view.set(entries ?? []);
-    if (!entries) net.send({ t: 'transcript', id });
+    if (!store.complete.has(id)) net.send({ t: 'transcript', id }); // what we have may be only the live tail
     const unsub = store.on((msg: ServerMsg) => {
       if (msg.t === 'entries' && msg.id === id) {
         if (msg.reset) view.set(store.entries.get(id) ?? []);

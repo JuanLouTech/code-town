@@ -11,6 +11,9 @@ export class Store {
   world?: WorldState;
   sessions = new Map<string, SessionSummary>();
   entries = new Map<string, TranscriptEntry[]>();
+  /** Sessions whose whole transcript we hold (it came with `reset`). Live batches alone miss whatever came
+   *  before we were listening, e.g. the history a resumed conversation starts with. */
+  complete = new Set<string>();
   commands = new Map<string, CommandInfo[]>();
   claudeVersion?: string;
   worktrees: WorktreeInfo[] = [];
@@ -31,6 +34,7 @@ export class Store {
   apply(msg: ServerMsg) {
     switch (msg.t) {
       case 'hello':
+        this.complete.clear(); // we may have missed batches while disconnected
         this.world = msg.world;
         this.sessions = new Map(msg.sessions.map((s) => [s.id, s]));
         this.commands = new Map(Object.entries(msg.commands ?? {}));
@@ -76,6 +80,7 @@ export class Store {
         this.commands.delete(msg.id);
         break;
       case 'entries': {
+        if (msg.reset) this.complete.add(msg.id);
         const cur = msg.reset ? [] : this.entries.get(msg.id) ?? [];
         const seen = new Set(cur.map((e) => e.id));
         for (const e of msg.entries) if (!seen.has(e.id)) cur.push(e);
