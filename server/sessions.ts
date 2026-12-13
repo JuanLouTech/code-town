@@ -12,6 +12,7 @@ import type {
   AgentInfo, Building, ClientMsg, CommandInfo, HistoryItem, McpServerInfo, PendingQuestion, PendingRequest, SessionSummary,
   StartOptions, TranscriptEntry,
 } from '../shared/protocol.ts';
+import { defaultAuthor } from '../shared/protocol.ts';
 import { hash, mercenaryLook, mercenaryName } from './names.ts';
 import type { Souls } from './souls.ts';
 import { loadTranscript, listHistory } from './history.ts';
@@ -286,6 +287,7 @@ export class SessionManager extends EventEmitter {
     if (msg.resume) {
       try {
         sess.entries = await loadTranscript(msg.resume, building.path, cwd);
+        for (const e of sess.entries) e.author ??= defaultAuthor(e.kind, characterId);
         sess.entries.push(this.entry('system', '— Conversation resumed —'));
       } catch {
         // history is a nicety; carry on without it
@@ -912,6 +914,7 @@ export class SessionManager extends EventEmitter {
   }
 
   private addEntry(sess: Session, e: TranscriptEntry) {
+    e.author ??= defaultAuthor(e.kind, sess.s.characterId);
     sess.entries.push(e);
     if (sess.entries.length > MAX_ENTRIES) sess.entries.splice(0, sess.entries.length - MAX_ENTRIES);
     sess.newEntries.push(e);

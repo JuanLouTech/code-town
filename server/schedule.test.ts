@@ -6,7 +6,7 @@ import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import type { Building, SessionSummary } from '../shared/protocol.ts';
 import { localIso, nextSlot, parseEvery, scheduleProblem, SCHEDULE_SWITCH_KEY } from '../shared/tasks.ts';
 import type { PlayerStore } from './player.ts';
@@ -94,8 +94,14 @@ test('a comment with an unclosed code fence cannot swallow the next comments', (
 
 // ── TaskStore and Scheduler against a scratch folder ──────────────────────────────────────────
 
+const scratchDirs: string[] = [];
+after(() => {
+  for (const d of scratchDirs) fs.rmSync(d, { recursive: true, force: true });
+});
+
 function scratch() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'codetown-sched-'));
+  scratchDirs.push(dir);
   const b = {
     id: 'home', name: 'home', path: dir, isRepo: false, role: 'single', propertyId: 'home', slot: 0, style: 0,
     residents: [{ id: 'home#0', name: 'Pip', seat: 0, look: { species: 'dog', fur: '#a33', shirt: '#fff', accent: '#000' } }],

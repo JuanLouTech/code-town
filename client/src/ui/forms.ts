@@ -4,7 +4,7 @@ import type { Store } from '../net.ts';
 import { mdElement } from './markdown.ts';
 import { chipGroup, field, h, type Panel } from './panel.ts';
 import { buttonRowNav, formNav, listNav } from './keys.ts';
-import { TranscriptView } from './transcript.ts';
+import { TranscriptView, directThread } from './transcript.ts';
 import { statusOf } from './hud.ts';
 
 const DEFAULTS_KEY = 'codetown.jobDefaults';
@@ -152,7 +152,7 @@ export function resumeForm(panel: Panel, world: WorldState, b: Building, item: H
       resolve(v);
       panel.close();
     };
-    const view = new TranscriptView(o.who, () => panel.bodyEl());
+    const view = new TranscriptView(directThread(item.sessionId, { name: o.who, color: o.color }), () => panel.bodyEl());
     view.set(entries.length ? entries : [{ id: 'x', ts: 0, kind: 'system', text: 'No readable messages in this conversation.' }]);
     const prompt = h('textarea', { class: 'big', rows: '2', placeholder: `What should ${o.who} do next?`, 'data-field': '' }) as HTMLTextAreaElement;
     const opts = optionFields(world, b, false);

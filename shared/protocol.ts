@@ -163,13 +163,46 @@ export type EntryKind = 'user' | 'assistant' | 'tool' | 'result' | 'system' | 'e
 
 export interface TranscriptEntry {
   id: string;
-  ts: number;
+  ts: number;            // ms since epoch; 0 when unknown (old history)
   kind: EntryKind;
   text: string;          // markdown for user/assistant, one-line label for tools
+  /** Participant id of who said it. Missing on old entries: see `defaultAuthor`. Harness lines (system/result/error) have none. */
+  author?: string;
   tool?: string;
   detail?: string;
   agentId?: string;      // produced inside a subagent (gnome)
   isError?: boolean;
+}
+
+/** Participant ids that aren't villagers (villagers use their character id). */
+export const PLAYER_ID = 'player';
+export const TOWN_ID = 'town';
+
+/** Someone who can speak in a thread: the player, a villager, or the town itself (scheduled nudges). */
+export interface Participant {
+  id: string;
+  kind: 'player' | 'villager' | 'town';
+  name: string;
+  color?: string;
+  icon?: string;
+}
+
+/**
+ * A conversation as people see it. A direct thread is a villager's session (player + that villager)
+ * and shares the session's id; group threads (several villagers) arrive with the conversation engine.
+ */
+export interface ThreadInfo {
+  id: string;
+  kind: 'direct' | 'group';
+  participants: Participant[];
+}
+
+/** Who said an entry when it doesn't say: implied by its kind, in a thread with one villager. */
+export function defaultAuthor(kind: EntryKind, villagerId: string | undefined): string | undefined {
+  if (kind === 'user') return PLAYER_ID;
+  if (kind === 'nudge') return TOWN_ID;
+  if (kind === 'assistant' || kind === 'aside' || kind === 'tool') return villagerId;
+  return undefined;
 }
 
 export interface HistoryItem {

@@ -140,6 +140,8 @@ const splash = h('div', { class: 'splash' },
   status, startBtn);
 document.body.append(splash);
 let started = false;
+/** `?demo=thread` opens a made-up group chat when you enter the island (for tuning the thread UI). */
+const demoThread = new URLSearchParams(location.search).get('demo') === 'thread';
 const begin = () => {
   if (started || startBtn.disabled) return;
   started = true;
@@ -147,6 +149,7 @@ const begin = () => {
   voice.pop();
   splash.classList.add('hidden');
   setTimeout(() => splash.remove(), 700);
+  if (demoThread && store.world) void import('./ui/demo.ts').then((m) => m.openDemoThread(panel, store.world!));
 };
 startBtn.addEventListener('click', begin);
 

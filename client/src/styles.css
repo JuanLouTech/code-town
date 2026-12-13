@@ -404,7 +404,14 @@ textarea.big:focus, input.big:focus { border-color: var(--teal); }
 .msg { max-width: 88%; padding: 12px 18px; border-radius: 22px; font-size: 15px; line-height: 1.55; word-break: break-word; }
 .msg.user { align-self: flex-end; background: var(--mint); border-bottom-right-radius: 6px; font-weight: 700; }
 .msg.assistant { align-self: flex-start; background: #fff; border: 2px solid var(--line); border-bottom-left-radius: 6px; }
-.msg .who { font-size: 12px; font-weight: 900; color: var(--ink-soft); margin-bottom: 2px; }
+.msg .who { font-size: 12px; font-weight: 900; color: color-mix(in srgb, var(--c, var(--ink-soft)) 78%, #2b2118); margin-bottom: 2px; }
+/* Threads: runs of bubbles from one author sit closer and join up; each bubble carries its time. */
+.msg.cont { margin-top: -6px; }
+.msg.user.cont { border-top-right-radius: 8px; }
+.msg.assistant.cont { border-top-left-radius: 8px; }
+.msg .time { font-size: 11px; font-weight: 700; color: var(--ink-soft); opacity: .7; text-align: right; line-height: 1; margin: 4px -8px -4px 16px; }
+.msg.nudge summary .time { float: right; margin: 4px 0 0 12px; }
+.transcript .day { align-self: center; font-size: 12px; font-weight: 900; color: var(--ink-soft); background: #f6efdf; padding: 3px 12px; border-radius: 999px; margin: 6px 0 2px; }
 .msg.system { align-self: center; background: transparent; color: var(--ink-soft); font-weight: 800; font-size: 13px; padding: 2px; }
 .msg.result { align-self: center; background: #e3f6e3; color: #3f8f4a; font-weight: 900; font-size: 13px; padding: 4px 14px; }
 .msg.error { align-self: stretch; max-width: 100%; background: #fff1ee; border: 2px solid #ffc5bb; color: #a33a2e; }

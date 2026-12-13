@@ -18,7 +18,7 @@ import { LOCAL_COMMANDS, SlashMenu, TERMINAL_COMMANDS, type CommandInfo } from '
 import type { Mailboxes } from './ui/terminal.ts';
 import type { Pockets } from './ui/pockets.ts';
 import { COLOR_NAMES, HATS, KART, SHIRTS } from './game/catalog.ts';
-import { TranscriptView } from './ui/transcript.ts';
+import { TranscriptView, directThread } from './ui/transcript.ts';
 
 export interface App {
   island: Island;
@@ -580,7 +580,8 @@ export class Flows {
     const b = actor.building;
     const color = colorFor(actor.look.species);
     const meta = h('div', { class: 'meta' });
-    const view = new TranscriptView(actor.name, () => panel.bodyEl());
+    const thread = directThread(id, { id: s0.characterId, name: actor.name, color, icon: SPECIES_EMOJI[actor.look.species] });
+    const view = new TranscriptView(thread, () => panel.bodyEl());
     const typing = h('div', { class: 'typing' });
     const pendingSlot = h('div');
     const text = h('textarea', { class: 'big', rows: '2', placeholder: `Message ${actor.name}… (Enter to send, Shift+Enter for a new line, / for commands)` }) as HTMLTextAreaElement;
