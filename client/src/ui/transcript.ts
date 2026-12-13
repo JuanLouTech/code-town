@@ -1,4 +1,4 @@
-import type { TranscriptEntry } from '../../../shared/protocol.ts';
+import { NUDGE_PREFIX, type TranscriptEntry } from '../../../shared/protocol.ts';
 import { mdElement } from './markdown.ts';
 import { h } from './panel.ts';
 
@@ -66,6 +66,19 @@ export class TranscriptView {
       case 'aside': {
         const m = h('div', { class: 'msg aside' }, h('div', { class: 'who' }, `💭 ${this.who}, on the side`));
         m.append(mdElement(e.text));
+        this.el.append(m);
+        break;
+      }
+      case 'nudge': {
+        // The town waking the villager for a scheduled card: first line always shown, the rest folds away.
+        // Its opening line only tells the villager this isn't the player; the headline is the next one.
+        const lines = e.text.trim().split('\n');
+        if (lines[0].startsWith(NUDGE_PREFIX)) lines.shift();
+        while (lines.length && !lines[0].trim()) lines.shift();
+        const [first = '⏰', ...rest] = lines;
+        const m = h('details', { class: 'msg nudge' }, h('summary', {}, h('span', { class: 'who' }, '📯 The town'), ` ${first.replace(/^#+\s*/, '')}`));
+        if (rest.join('').trim()) m.append(mdElement(rest.join('\n')));
+        else m.classList.add('flat');
         this.el.append(m);
         break;
       }

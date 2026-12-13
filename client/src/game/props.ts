@@ -103,8 +103,8 @@ export function makeRockingChair(color = WOOD) {
 
 // --- Emote bubbles ----------------------------------------------------------------
 
-/** `mood:<emoji>` is a villager's own mood; `dream` means their memories are being consolidated. */
-export type Emote = 'alert' | 'question' | 'error' | 'think' | 'read' | 'write' | 'zzz' | 'note' | 'heart' | 'dream' | `mood:${string}`;
+/** `mood:<emoji>` is a villager's own mood; `dream` means their memories are being consolidated; `alarm` a scheduled card is on them. */
+export type Emote = 'alert' | 'question' | 'error' | 'think' | 'read' | 'write' | 'zzz' | 'note' | 'heart' | 'dream' | 'alarm' | `mood:${string}`;
 
 const emoteTextures = new Map<Emote, THREE.Texture>();
 
@@ -133,7 +133,7 @@ function emoteTexture(kind: Emote) {
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   const glyph: Record<string, string> = {
-    alert: '!', question: '!', error: '!', think: '💭', read: '📖', write: '🔨', zzz: '💤', note: '♪', heart: '💗', dream: '🌙',
+    alert: '!', question: '!', error: '!', think: '💭', read: '📖', write: '🔨', zzz: '💤', note: '♪', heart: '💗', dream: '🌙', alarm: '⏰',
   };
   if (dream) {
     // A night sky: a few stars around the moon.

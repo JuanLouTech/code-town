@@ -1,6 +1,6 @@
 // Wire protocol shared by the island server and the browser client.
 
-import type { Board, TaskDraft } from './tasks.ts';
+import type { Board, RunInfo, TaskDraft } from './tasks.ts';
 import type { TrackDef, TrackRun } from './tracks.ts';
 
 export type Species =
@@ -145,6 +145,8 @@ export interface SessionSummary {
   toolCount: number;
   error?: string;
   aside?: { question: string; answer?: string; ts: number }; // latest /btw side question
+  /** Started by a scheduled card (a town nudge), not by the player. */
+  run?: { buildingId: string; taskId: string; title: string; late?: boolean };
 }
 
 export interface CommandInfo {
@@ -153,7 +155,11 @@ export interface CommandInfo {
   hint?: string;
 }
 
-export type EntryKind = 'user' | 'assistant' | 'tool' | 'result' | 'system' | 'error' | 'aside';
+/** Opens every town nudge, so the villager (and a reloaded transcript) can tell it isn't the player talking. */
+export const NUDGE_PREFIX = '[Town nudge]';
+
+/** `nudge`: the town waking a villager for a scheduled card (never the player speaking). */
+export type EntryKind = 'user' | 'assistant' | 'tool' | 'result' | 'system' | 'error' | 'aside' | 'nudge';
 
 export interface TranscriptEntry {
   id: string;
@@ -273,7 +279,7 @@ export type ClientMsg =
   | { t: 'mcp.reconnect'; id: string };
 
 export type ServerMsg =
-  | { t: 'hello'; world: WorldState; sessions: SessionSummary[]; claudeVersion?: string; commands: Record<string, CommandInfo[]>; player?: Record<string, unknown>; tracks?: TrackDef[]; worktrees?: WorktreeInfo[]; visitors?: VisitorInfo[]; terms?: TermInfo[]; souls?: SoulsState; boards?: Board[] }
+  | { t: 'hello'; world: WorldState; sessions: SessionSummary[]; claudeVersion?: string; commands: Record<string, CommandInfo[]>; player?: Record<string, unknown>; tracks?: TrackDef[]; worktrees?: WorktreeInfo[]; visitors?: VisitorInfo[]; terms?: TermInfo[]; souls?: SoulsState; boards?: Board[]; runs?: RunInfo[] }
   | { t: 'commands'; id: string; commands: CommandInfo[] }
   | { t: 'souls'; souls: SoulsState }
   | { t: 'term.data'; termId: string; data: string }
@@ -294,6 +300,7 @@ export type ServerMsg =
   | { t: 'tracks'; tracks: TrackDef[] }
   | { t: 'track.saved'; reqId: string; id?: string; error?: string }
   | { t: 'board'; board: Board }
+  | { t: 'runs'; runs: RunInfo[] }                         // scheduled cards that are due or running
   | { t: 'task.saved'; reqId: string; id?: string; error?: string }
   | { t: 'worktree.detail'; detail: WorktreeDetail }
   | { t: 'worktree.removed'; path: string; error?: string }

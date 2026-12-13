@@ -4,11 +4,14 @@ import { execFileSync } from 'node:child_process';
 import {
   DEFAULT_COLUMNS, type TaskComment, TASK_ID, priorityOf, sanitizeColumns, sanitizeLabels,
   type Board, type BoardColumn, type Task, type TaskDraft,
+  type RunOutcome, type TaskSchedule, RUN_COMMENTS_KEPT, RUN_OUTCOMES, localIso, nextSlot, parseEvery, sanitizeSchedule, scheduleProblem,
 } from '../shared/tasks.ts';
 import type { World } from './world.ts';
 
 const DIR = '.codetown';
-const KNOWN = new Set(['title', 'status', 'priority', 'labels', 'assignee', 'order', 'created', 'updated']);
+const SCHEDULE_FIELDS = ['trigger', 'at', 'every', 'enabled', 'model', 'effort'];
+const KNOWN = new Set(['title', 'status', 'priority', 'labels', 'assignee', 'order', 'created', 'updated', ...SCHEDULE_FIELDS]);
+const WAKEUP_MARK = '<!-- wakeup -->';
 
 interface Parsed { task: Task; extra: [string, string][] }
 
@@ -33,30 +36,79 @@ function parseValue(raw: string): unknown {
   return v;
 }
 
-/** Each comment starts with a marker line: invisible when the markdown is rendered, easy to append. */
-const COMMENT_LINE = /^<!-- comment\b(.*?)-->[ \t]*$/gm;
+/**
+ * Marker lines split a task's body: an optional `<!-- wakeup -->` block after the description, then
+ * one `<!-- comment … -->` line per comment. Markers inside fenced code don't count (a card can show
+ * an example of one).
+ */
+const MARKER = /^<!-- (comment|wakeup)\b(.*?)-->[ \t]*$/;
+const FENCE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
 
-function splitComments(body: string): { body: string; comments: TaskComment[] } {
-  const marks = [...body.matchAll(COMMENT_LINE)];
-  if (!marks.length) return { body, comments: [] };
-  const comments: TaskComment[] = marks.map((m, i) => {
+interface Marker { kind: 'comment' | 'wakeup'; start: number; end: number; attrs: Record<string, string> }
+
+/** Walks the lines of `text`; calls `fn` for each line outside fenced code. Returns the fence still open at the end. */
+function walkLines(text: string, fn: (line: string, start: number) => void): string | undefined {
+  let fence: string | undefined;
+  let pos = 0;
+  for (const raw of text.split('\n')) {
+    const start = pos;
+    pos += raw.length + 1;
+    const line = raw.replace(/\r$/, '');
+    const f = FENCE.exec(line);
+    if (f && !fence) fence = f[1];
+    else if (f && fence && f[1][0] === fence[0] && f[1].length >= fence.length && !f[2].trim()) fence = undefined;
+    else if (!fence) fn(line, start);
+  }
+  return fence;
+}
+
+function markers(text: string): Marker[] {
+  const out: Marker[] = [];
+  walkLines(text, (line, start) => {
+    const m = MARKER.exec(line);
+    if (!m) return;
     const attrs: Record<string, string> = {};
-    for (const a of m[1].matchAll(/(\w+)="([^"]*)"/g)) attrs[a[1]] = a[2];
-    const end = i + 1 < marks.length ? marks[i + 1].index : body.length;
+    for (const a of m[2].matchAll(/(\w+)="([^"]*)"/g)) attrs[a[1]] = a[2];
+    out.push({ kind: m[1] as Marker['kind'], start, end: start + line.length, attrs });
+  });
+  return out;
+}
+
+function splitBody(body: string): { body: string; wakeup?: string; comments: TaskComment[] } {
+  const marks = markers(body);
+  const firstComment = marks.findIndex((m) => m.kind === 'comment');
+  const wake = marks.find((m, i) => m.kind === 'wakeup' && (firstComment < 0 || i < firstComment));
+  const cms = marks.filter((m) => m.kind === 'comment');
+  const tail = cms[0]?.start ?? body.length;
+  const comments: TaskComment[] = cms.map((m, i) => {
+    const run = RUN_OUTCOMES.find((o) => o === m.attrs.run);
+    const session = /^[\w-]{1,80}$/.test(m.attrs.session ?? '') ? m.attrs.session : undefined;
     return {
-      author: attrs.author?.trim() || 'someone',
-      at: attrs.at || '',
-      text: body.slice(m.index + m[0].length, end).trim(),
+      author: m.attrs.author?.trim() || 'someone',
+      at: m.attrs.at || '',
+      text: body.slice(m.end, cms[i + 1]?.start ?? body.length).trim(),
+      ...(run ? { run } : {}),
+      ...(session ? { session } : {}),
     };
   });
-  return { body: body.slice(0, marks[0].index).trimEnd(), comments };
+  return {
+    body: body.slice(0, wake?.start ?? tail).trimEnd(),
+    wakeup: wake ? body.slice(wake.end, tail).trim() || undefined : undefined,
+    comments,
+  };
+}
+
+/** Text that goes below a marker: it can't start a marker of its own, and it can't leave a code fence open. */
+function safeText(text: string) {
+  const t = text.trim().replace(/^<!-- (comment|wakeup)/gm, '&lt;!-- $1');
+  const open = walkLines(t, () => {});
+  return open ? `${t}\n${open}` : t;
 }
 
 function commentBlock(c: TaskComment) {
   const author = c.author.replace(/["\n\r]/g, '').trim().slice(0, 60) || 'someone';
-  // A comment can't start a new comment by accident.
-  const text = c.text.trim().replace(/^<!-- comment/gm, '&lt;!-- comment');
-  return `\n<!-- comment author="${author}" at="${c.at}" -->\n${text}\n`;
+  const extra = (c.run ? ` run="${c.run}"` : '') + (c.session ? ` session="${c.session}"` : '');
+  return `\n<!-- comment author="${author}" at="${c.at}"${extra} -->\n${safeText(c.text)}\n`;
 }
 
 function quote(s: string) {
@@ -86,8 +138,11 @@ export function parseTask(id: string, text: string, mtime: number): Parsed {
     title = h ? h[1].trim() : id;
   }
   const iso = new Date(mtime).toISOString();
-  const split = splitComments(body.replace(/^\n+/, ''));
+  const split = splitBody(body.replace(/^\n+/, ''));
   const order = Number(fields.order);
+  const sched = SCHEDULE_FIELDS.some((k) => k in fields)
+    ? sanitizeSchedule({ ...fields, trigger: String(fields.trigger ?? 'todo').toLowerCase(), every: fields.every === undefined ? undefined : String(fields.every) })
+    : undefined;
   return {
     task: {
       id,
@@ -101,6 +156,8 @@ export function parseTask(id: string, text: string, mtime: number): Parsed {
       updated: typeof fields.updated === 'string' ? fields.updated : iso,
       body: split.body,
       comments: split.comments,
+      ...(sched ? { schedule: sched } : {}),
+      ...(split.wakeup ? { wakeup: split.wakeup } : {}),
     },
     extra,
   };
@@ -111,10 +168,18 @@ export function serializeTask(t: Task, extra: [string, string][] = []) {
   if (t.labels.length) lines.push(`labels: [${t.labels.map(quote).join(', ')}]`);
   if (t.assignee) lines.push(`assignee: ${quote(t.assignee)}`);
   lines.push(`order: ${t.order}`, `created: ${t.created}`, `updated: ${t.updated}`);
+  const s = t.schedule;
+  if (s) {
+    lines.push(`trigger: ${s.trigger}`);
+    if (s.at) lines.push(`at: ${s.at}`);
+    if (s.every) lines.push(`every: ${s.every}`);
+    lines.push(`enabled: ${s.enabled}`, `model: ${s.model}`, `effort: ${s.effort}`);
+  }
   for (const [k, v] of extra) lines.push(`${k}: ${v}`);
   lines.push('---', '');
   const body = t.body.trim();
-  return lines.join('\n') + (body ? body + '\n' : '') + t.comments.map(commentBlock).join('');
+  const wakeup = t.wakeup?.trim() ? `\n${WAKEUP_MARK}\n${safeText(t.wakeup)}\n` : '';
+  return lines.join('\n') + (body ? body + '\n' : '') + wakeup + t.comments.map(commentBlock).join('');
 }
 
 function writeAtomic(file: string, text: string) {
@@ -292,9 +357,13 @@ export class TaskStore {
       order,
       created: base?.created ?? now,
       updated: now,
-      body: typeof draft.body === 'string' ? splitComments(draft.body.slice(0, 50_000)).body : base?.body ?? '',
+      body: typeof draft.body === 'string' ? splitBody(draft.body.slice(0, 50_000)).body : base?.body ?? '',
       comments: base?.comments ?? [],
     };
+    const schedule = draft.schedule !== undefined ? armSchedule(sanitizeSchedule(draft.schedule), base?.schedule) : base?.schedule;
+    if (schedule) task.schedule = schedule;
+    const wakeup = typeof draft.wakeup === 'string' ? draft.wakeup.trim().slice(0, 20_000) : base?.wakeup;
+    if (wakeup) task.wakeup = wakeup;
     writeAtomic(path.join(dir, 'tasks', `${id}.md`), serializeTask(task, prev?.extra));
     this.changed(buildingId);
     return id;
@@ -312,6 +381,28 @@ export class TaskStore {
     const task = { ...p.task, updated: now, comments: [...p.task.comments, { author: who, at: now, text: body }] };
     writeAtomic(path.join(dir, 'tasks', `${id}.md`), serializeTask(task, p.extra));
     this.changed(buildingId);
+  }
+
+  /** Rewrites one task through `fn` (how the scheduler changes cards). Undefined when the task is gone. */
+  update(buildingId: string, id: string, fn: (t: Task) => Task): Task | undefined {
+    const dir = this.dirOf(buildingId);
+    const p = this.load(dir, id);
+    if (!p) return undefined;
+    const task = fn({ ...p.task });
+    writeAtomic(path.join(dir, 'tasks', `${id}.md`), serializeTask(task, p.extra));
+    this.changed(buildingId);
+    return task;
+  }
+
+  /** Adds a scheduled run's comment and keeps only the latest run comments (people's comments stay). */
+  addRunComment(buildingId: string, id: string, author: string, run: RunOutcome, text: string, session?: string) {
+    const now = new Date().toISOString();
+    return this.update(buildingId, id, (t) => {
+      const all = [...t.comments, { author: author.slice(0, 60) || 'Town', at: now, text: text.slice(0, 20_000) || '(no message)', run, ...(session ? { session } : {}) }];
+      const runs = all.filter((c) => c.run);
+      const drop = new Set(runs.slice(0, Math.max(0, runs.length - RUN_COMMENTS_KEPT)));
+      return { ...t, updated: now, comments: all.filter((c) => !drop.has(c)) };
+    });
   }
 
   /** Removes one comment, matched by position and timestamp (so a stale click can't hit another one). */
@@ -348,6 +439,34 @@ export class TaskStore {
   }
 }
 
+/**
+ * A schedule coming from the editor. Times are written back in local time. When the card is being
+ * switched on (or its time, interval or kind changed), it must be able to fire: a repeat whose time
+ * has passed jumps to its next slot (never replaying what it missed); a one-time card needs a future time.
+ */
+function armSchedule(next: TaskSchedule | undefined, prev: TaskSchedule | undefined): TaskSchedule | undefined {
+  if (!next) return undefined;
+  if (next.at) {
+    const d = new Date(next.at);
+    if (Number.isNaN(d.getTime())) throw new Error('That time isn’t readable.');
+    next.at = localIso(d);
+  }
+  if (next.every && !parseEvery(next.every)) throw new Error('Repeat every…: use minutes, hours, days or weeks, like 30m or 1d.');
+  if (next.trigger === 'todo' || !next.enabled) return next;
+  const time = (s?: TaskSchedule) => (s?.at ? new Date(s.at).getTime() : NaN);
+  const same = prev && prev.enabled && prev.trigger === next.trigger && prev.every === next.every && time(prev) === time(next);
+  if (same) return next;
+  const problem = scheduleProblem(next);
+  if (problem) throw new Error(`This card ${problem}.`);
+  const now = new Date();
+  const at = new Date(next.at!);
+  if (at <= now) {
+    if (next.trigger === 'once') throw new Error('Pick a time in the future.');
+    next.at = localIso(nextSlot(at, parseEvery(next.every)!, now));
+  }
+  return next;
+}
+
 /** Adds `/.codetown/` to the repository's local exclude file (never committed, unlike .gitignore). */
 function excludeFromGit(folder: string) {
   try {
@@ -375,6 +494,10 @@ Managed by Code Town, and fine to edit by hand (or by a villager).
 - Comments go at the end of the file, after the description. Each one starts with a marker line, then its
   markdown text: \`<!-- comment author="Name" at="2026-01-31T12:00:00Z" -->\`. Append new ones at the bottom.
 - New tasks: \`tasks/NNNN-short-slug.md\`, numbered after the highest existing one.
+- Scheduled cards wake their villager on their own. Header fields: \`trigger\` (todo, once, repeat), \`at\`
+  (next time it fires, ISO), \`every\` (repeat only: 15m, 1h, 1d, 1w…), \`enabled\` (true/false), \`model\`
+  (haiku, sonnet, opus), \`effort\` (low … max). What to do when it fires goes in a block between the
+  description and the comments, starting with a \`<!-- wakeup -->\` line.
 
 This folder is listed in \`.git/info/exclude\`, so it is never committed. Remove that line to share the board.
 `;

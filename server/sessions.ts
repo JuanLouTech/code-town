@@ -113,6 +113,15 @@ interface Launch {
   worktree?: string;
   /** The villager's own soul folder (personality + memory), where they may always read and write. */
   soulDir?: string;
+  /** Agentic turns per query before the SDK stops (scheduled runs). */
+  maxTurns?: number;
+}
+
+/** How the scheduler starts a run: which card it's for, a turn cap and a title. Never comes from the wire. */
+export interface RunStart {
+  run: NonNullable<SessionSummary['run']>;
+  maxTurns: number;
+  title: string;
 }
 
 class Session {
@@ -192,7 +201,7 @@ export class SessionManager extends EventEmitter {
    * Starts (or resumes) a session. It runs in the building's folder, or in `cwd` / `resumeCwd`
    * when that's inside it or one of `worktrees` (its git worktrees, wherever they live).
    */
-  async start(msg: Extract<ClientMsg, { t: 'start' }>, worktrees: string[] = []): Promise<string> {
+  async start(msg: Extract<ClientMsg, { t: 'start' }>, worktrees: string[] = [], runStart?: RunStart): Promise<string> {
     const building = this.world.getBuilding(msg.buildingId);
     if (!building) throw new Error('That building no longer exists.');
     const prompt = msg.prompt.trim();
@@ -247,7 +256,7 @@ export class SessionManager extends EventEmitter {
       buildingId: building.id,
       characterId,
       mercenary,
-      title: prompt.split('\n')[0].slice(0, 70),
+      title: runStart?.title.slice(0, 70) ?? prompt.split('\n')[0].slice(0, 70),
       status: 'starting',
       unread: false,
       cwd,
@@ -263,12 +272,13 @@ export class SessionManager extends EventEmitter {
       turns: 0,
       toolCount: 0,
       claudeSessionId: msg.resume,
+      run: runStart?.run,
     };
     const resident = mercenary ? undefined : building.residents.find((r) => r.id === characterId);
     const soulDir = resident ? this.souls?.dirFor(resident.id) : undefined;
     if (soulDir && resident) append += '\n\n' + this.souls!.prompt(soulDir, resident.name, resident.look, building);
     append += '\n\n' + taskBoardNote(path.join(building.path, '.codetown'));
-    const sess = new Session(summary, { building, opts, append, worktree, soulDir });
+    const sess = new Session(summary, { building, opts, append, worktree, soulDir, maxTurns: runStart?.maxTurns });
     this.sessions.set(id, sess);
     sess.commands = this.lastCommands.get(building.id) ?? [];
     if (sess.commands.length) this.emit('commands', id, sess.commands);
@@ -282,7 +292,8 @@ export class SessionManager extends EventEmitter {
       }
     }
     this.launch(sess, msg.resume);
-    this.addEntry(sess, this.entry('user', prompt));
+    // A scheduled run opens with the town's nudge, never shown as the player talking.
+    this.addEntry(sess, this.entry(runStart ? 'nudge' : 'user', prompt));
     sess.input!.push(this.userMessage(prompt));
     this.touch(sess);
     return id;
@@ -312,7 +323,7 @@ export class SessionManager extends EventEmitter {
 
   private launch(sess: Session, resume?: string) {
     const input = new AsyncQueue<SDKUserMessage>();
-    const options = { ...this.baseOptions(sess, resume), canUseTool: this.canUseTool(sess) };
+    const options = { ...this.baseOptions(sess, resume), canUseTool: this.canUseTool(sess), maxTurns: sess.launch.maxTurns };
     sess.input = input;
     sess.q = query({ prompt: input, options });
     sess.alive = true;
@@ -872,7 +883,7 @@ export class SessionManager extends EventEmitter {
 
   private async refreshTitle(sess: Session) {
     const sid = sess.s.claudeSessionId;
-    if (!sid) return;
+    if (!sid || sess.s.run) return; // a run keeps its card's title
     try {
       const info = await getSessionInfo(sid, { dir: sess.s.cwd });
       const title = info?.customTitle || info?.summary;

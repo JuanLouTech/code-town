@@ -4,7 +4,9 @@ import path from 'node:path';
 import { execFile, execFileSync } from 'node:child_process';
 import { WebSocket, WebSocketServer } from 'ws';
 import type { ClientMsg, ServerMsg } from '../shared/protocol.ts';
+import { SCHEDULE_SWITCH_KEY } from '../shared/tasks.ts';
 import { PlayerStore } from './player.ts';
+import { Scheduler } from './scheduler.ts';
 import { TaskStore } from './tasks.ts';
 import { TrackStore } from './tracks.ts';
 import { SessionManager } from './sessions.ts';
@@ -207,6 +209,12 @@ if (souls.dir) {
 
 tasks.onChange = (board) => broadcast({ t: 'board', board });
 
+// Scheduled cards fire only while the island is open in a browser (nobody could answer a prompt otherwise).
+const scheduler = new Scheduler(world, tasks, sessions, player, () => wss.clients.size > 0);
+scheduler.onRuns = (runs) => broadcast({ t: 'runs', runs });
+scheduler.onToast = (text) => broadcast({ t: 'toast', level: 'info', text });
+scheduler.start();
+
 function broadcastTracks() {
   broadcast({ t: 'tracks', tracks: tracks.list() });
 }
@@ -398,6 +406,7 @@ async function route(ws: WebSocket, msg: ClientMsg) {
       break;
     case 'save': {
       player.set(msg.key, msg.value);
+      if (msg.key === SCHEDULE_SWITCH_KEY) scheduler.poke();
       // Other open tabs follow along, so none of them overwrites this with an older copy.
       const data = JSON.stringify({ t: 'player', key: msg.key, value: msg.value } satisfies ServerMsg);
       for (const other of wss.clients) if (other !== ws && other.readyState === WebSocket.OPEN) other.send(data);
@@ -409,7 +418,8 @@ async function route(ws: WebSocket, msg: ClientMsg) {
 wss.on('connection', (ws) => {
   clearTimeout(leaveTimer);
   send(ws, { t: 'hello', world: world.state, sessions: sessions.list(), claudeVersion, commands: sessions.allCommands(), player: player.all(),
-    tracks: tracks.list(), worktrees: worktrees.worktrees, visitors: worktrees.visitors, terms: terminals.list(), souls: soulsNow, boards: tasks.all() });
+    tracks: tracks.list(), worktrees: worktrees.worktrees, visitors: worktrees.visitors, terms: terminals.list(), souls: soulsNow, boards: tasks.all(), runs: scheduler.runs() });
+  scheduler.poke(); // runs missed while the island was closed go now
   // Mailbox shells keep running when the page goes away; a reload re-attaches them.
   ws.on('close', () => terminals.detachFor(ws));
   ws.on('message', (raw) => {
@@ -444,6 +454,7 @@ async function shutdown() {
   world.stop();
   worktrees.stop();
   tasks.stop();
+  scheduler.stop();
   player.flush();
   const deadline = Date.now() + 4000;
   while (sessions.liveCount() > 0 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 100));

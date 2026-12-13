@@ -2,7 +2,7 @@ import type {
   ClientMsg, CommandInfo, HistoryItem, McpServerInfo, ServerMsg, SessionSummary, SoulsState, StartOptions, TermInfo, TranscriptEntry, VisitorInfo, WorktreeDetail,
   WorktreeInfo, WorldState,
 } from '../../shared/protocol.ts';
-import type { Board, BoardColumn, TaskDraft } from '../../shared/tasks.ts';
+import type { Board, BoardColumn, RunInfo, TaskDraft } from '../../shared/tasks.ts';
 
 type Listener = (msg: ServerMsg) => void;
 
@@ -19,6 +19,8 @@ export class Store {
   souls: SoulsState = { moods: {}, dreaming: [] };
   /** Task boards by building id (undefined until a server that has them says hello). */
   boards?: Map<string, Board>;
+  /** Scheduled cards that are due or being worked on right now. */
+  runs: RunInfo[] = [];
   private listeners = new Set<Listener>();
 
   on(fn: Listener) {
@@ -38,9 +40,13 @@ export class Store {
         this.terms = msg.terms ?? [];
         this.souls = msg.souls ?? { moods: {}, dreaming: [] };
         this.boards = msg.boards ? new Map(msg.boards.map((b) => [b.buildingId, b])) : undefined;
+        this.runs = msg.runs ?? [];
         break;
       case 'board':
         (this.boards ??= new Map()).set(msg.board.buildingId, msg.board);
+        break;
+      case 'runs':
+        this.runs = msg.runs;
         break;
       case 'souls':
         this.souls = msg.souls;

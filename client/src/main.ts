@@ -23,6 +23,7 @@ import { Panel, h } from './ui/panel.ts';
 import { Mailboxes } from './ui/terminal.ts';
 import { Pockets } from './ui/pockets.ts';
 import { Boards } from './ui/board.ts';
+import { SCHEDULE_SWITCH_KEY } from '../../shared/tasks.ts';
 import { Activities, type Activity, type DayState } from './game/activities.ts';
 
 const ui = document.getElementById('ui')!;
@@ -31,6 +32,7 @@ const net = new Net(store);
 const saves = new Saves(net);
 const island = new Island(document.getElementById('game')!);
 island.director.souls = () => store.souls;
+island.director.runs = () => store.runs;
 const settings = loadSettings();
 applySettings(settings, island);
 const voice = new Voice();
@@ -42,7 +44,7 @@ const mailboxes = new Mailboxes(ui, net, store);
 mailboxes.onChange = (open) => island.setOpenMailboxes(open);
 mailboxes.onToast = (text) => hud.toast(text);
 dialog.onToast = (text) => hud.toast(text, 'error');
-const boards = new Boards(panel, store, net);
+const boards = new Boards(panel, store, net, saves);
 boards.onToast = (text, level) => hud.toast(text, level);
 const pockets = new Pockets(saves);
 const activities = new Activities(island);
@@ -81,6 +83,7 @@ function applySaves(player: Record<string, unknown> | undefined) {
       ({ board: [...(a.board ?? []), ...(b.board ?? [])].sort((x, y) => x.timeMs - y.timeMs).slice(0, 10) }),
     nonogram: null,
     track: null,
+    [SCHEDULE_SWITCH_KEY]: null,
   });
   for (const [key, value] of Object.entries(got)) applySave(key, value);
   if (island.world) garage.restore();
@@ -94,6 +97,7 @@ function applySave(key: string, value: unknown) {
   } else if (key === 'growth') island.setGrowth(value as Record<string, number>);
   else if (key === 'day') activities.setDay(value as DayState);
   else if (key === 'track' && (value as TrackSave | undefined)?.id) tracks.apply();
+  else if (key === SCHEDULE_SWITCH_KEY) boards.refresh();
   // races / nonogram are read from the saves when needed
 }
 saves.onRemote = applySave;
@@ -265,6 +269,9 @@ function handle(msg: Parameters<Parameters<Store['on']>[0]>[0]) {
     case 'board':
       boards.refresh(msg.board.buildingId);
       break;
+    case 'runs':
+      boards.refresh();
+      break;
     case 'sessionRemoved':
       island.removeSession(msg.id);
       attention.delete(msg.id);
@@ -304,6 +311,7 @@ map.onPick = (t) => {
   else island.travelTo(new THREE.Vector3(t.x, 0, t.z));
 };
 map.onMailbox = (b) => mailboxes.open(b);
+boards.onOpenRun = (b, sessionId, title) => void flows.openRun(b, sessionId, title);
 map.onArrange = (change) => net.send({ t: 'arrange', ...change });
 hud.onLeave = async () => {
   if (await flows.confirmLeave()) {

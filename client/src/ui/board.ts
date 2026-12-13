@@ -1,6 +1,10 @@
-import type { Building } from '../../../shared/protocol.ts';
-import { PRIORITIES, columnId, type Board, type BoardColumn, type Priority, type Task } from '../../../shared/tasks.ts';
+import { EFFORT_CHOICES, MODEL_CHOICES, type Building } from '../../../shared/protocol.ts';
+import {
+  EVERY_CHOICES, PRIORITIES, SCHEDULE_DEFAULTS, SCHEDULE_SWITCH_KEY, columnId, isArmed, localIso, scheduleProblem,
+  type Board, type BoardColumn, type Priority, type RunInfo, type Task, type TaskComment, type TaskSchedule, type Trigger,
+} from '../../../shared/tasks.ts';
 import type { Net, Store } from '../net.ts';
+import type { Saves } from '../save.ts';
 import { mdElement } from './markdown.ts';
 import { h, type Panel } from './panel.ts';
 
@@ -42,6 +46,30 @@ function ago(iso: string) {
   if (s < 86400 * 30) return `${Math.floor(s / 86400)}d ago`;
   return new Date(iso).toLocaleDateString();
 }
+
+const EVERY_LABEL: Record<string, string> = {
+  '15m': 'every 15 min', '30m': 'every 30 min', '1h': 'every hour', '6h': 'every 6 hours', '1d': 'every day', '1w': 'every week',
+};
+const everyLabel = (every: string) => EVERY_LABEL[every] ?? `every ${every}`;
+const RUN_ICON: Record<string, string> = { done: '✅', failed: '❌', stopped: '⏹️', skipped: '⏭️', reminder: '🔔' };
+
+/** Short local form, like "Mon 15 Dec 09:00". */
+function when(iso: string) {
+  const d = new Date(iso);
+  return `${d.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' })} ${d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}`;
+}
+
+/** What a `datetime-local` input wants: the local time, to the minute. */
+function inputTime(d: Date) {
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+const nextFullHour = () => {
+  const d = new Date();
+  d.setHours(d.getHours() + 1, 0, 0, 0);
+  return d;
+};
 
 const num = (t: Task) => {
   const n = parseInt(t.id, 10);
@@ -91,7 +119,10 @@ export class Boards {
   /** Redraws the open editor's comment thread (set while a task is open). */
   private liveComments?: (buildingId: string) => void;
 
-  constructor(private panel: Panel, private store: Store, private net: Net) {}
+  /** Opens a card's past run (its Claude session) so it can be read and continued. */
+  onOpenRun?: (b: Building, sessionId: string, title: string) => void;
+
+  constructor(private panel: Panel, private store: Store, private net: Net, private saves: Saves) {}
 
   get isOpen() {
     return this.panel.isOpen && this.panel.kind === 'board';
@@ -271,6 +302,7 @@ export class Boards {
     })) : null;
     const el = h('div', { class: `kb-card prio-${t.priority}`, draggable: 'true', title: 'Click to open · drag to move' },
       h('div', { class: 'kb-card-title' }, PRIO_ICON[t.priority] ? h('span', { class: 'prio', title: t.priority }, PRIO_ICON[t.priority]) : null, t.title),
+      this.scheduleBadges(buildingId, t),
       labels,
       h('div', { class: 'kb-card-foot' }, h('span', {}, num(t)), t.assignee ? h('span', { class: 'who' }, `@${t.assignee}`) : null, h('div', { class: 'spacer' }),
         t.comments?.length ? h('span', { title: `${t.comments.length} comment${t.comments.length === 1 ? '' : 's'}` }, `💬 ${t.comments.length}`) : null,
@@ -284,6 +316,28 @@ export class Boards {
     });
     el.addEventListener('dragend', () => el.classList.remove('dragging'));
     return el;
+  }
+
+  /** The live state of a scheduled card, if it is due or being worked on right now. */
+  private runOf(buildingId: string, taskId: string): RunInfo | undefined {
+    return this.store.runs.find((r) => r.buildingId === buildingId && r.taskId === taskId);
+  }
+
+  private runText(r: RunInfo) {
+    return r.state === 'queued' ? `⏳ ${r.why ?? 'waiting its turn'}` : r.state === 'running' ? '🏃 running' : '✋ waiting for you';
+  }
+
+  /** ⏰ next run (or what's wrong with the schedule), plus where a run stands right now. */
+  private scheduleBadges(buildingId: string, t: Task) {
+    const s = t.schedule;
+    if (!s || s.trigger === 'todo') return null;
+    const problem = scheduleProblem(s);
+    const run = this.runOf(buildingId, t.id);
+    const badge = problem
+      ? h('span', { class: 'kb-sched warn', title: 'This schedule can’t fire yet' }, `⚠️ ${problem}`)
+      : h('span', { class: 'kb-sched' + (s.enabled ? '' : ' off'), title: s.enabled ? 'Next run' : 'Switched off' },
+        `⏰ ${when(s.at!)}${s.trigger === 'repeat' && s.every ? ` · ${everyLabel(s.every)}` : ''}`);
+    return h('div', { class: 'kb-sched-row' }, badge, run ? h('span', { class: 'kb-sched live' }, this.runText(run)) : null);
   }
 
   /** Dropping a card on a lane moves it there; in "my order" the drop position sets its order. */
@@ -387,6 +441,8 @@ export class Boards {
     preview.style.display = 'none';
     tabs.append(write, look);
 
+    const sched = this.scheduleFields(buildingId, task, who);
+
     const save = h('button', { class: 'btn primary' }, task ? 'Save' : 'Create task');
     const cancel = h('button', { class: 'btn' }, 'Cancel');
     cancel.addEventListener('click', back);
@@ -395,11 +451,17 @@ export class Boards {
         title.focus();
         return;
       }
+      const plan = sched.get();
+      if (plan.error) {
+        this.onToast?.(`📋 ${plan.error}`, 'error');
+        return;
+      }
       save.setAttribute('disabled', '');
       try {
         await this.net.saveTask(buildingId, {
           id: task?.id, title: title.value, status: status.value, priority: prio.value as Priority,
           labels: labels.value.split(',').map((s) => s.trim()).filter(Boolean), assignee: who.value.trim(), body: desc.value,
+          ...plan.fields,
         });
         back();
       } catch (err) {
@@ -435,8 +497,86 @@ export class Boards {
     return h('div', { class: 'kb-editor' },
       title,
       h('div', { class: 'kb-fields' }, labelled('Column', status), labelled('Priority', prio), labelled('Labels', labels), labelled('Assignee', who), datalist),
-      tabs, desc, preview, meta, foot,
+      tabs, desc, preview, sched.el, meta, foot,
       task ? this.renderComments(buildingId, task.id) : null);
+  }
+
+  /**
+   * The Todo / Once / Repeat picker and, for the last two, the schedule's settings. `get()` says what to
+   * add to the save: the schedule and wakeup text, or an error to show instead.
+   */
+  private scheduleFields(buildingId: string, task: Task | undefined, who: HTMLInputElement) {
+    const old = task?.schedule;
+    let kind: Trigger = old?.trigger ?? 'todo';
+    const kinds: { value: Trigger; label: string }[] = [{ value: 'todo', label: '📋 Todo' }, { value: 'once', label: '⏰ Once' }, { value: 'repeat', label: '🔁 Repeat' }];
+    const chips = kinds.map((k) => {
+      const chip = h('button', { class: 'chip' + (k.value === kind ? ' on' : ''), type: 'button' }, k.label);
+      chip.addEventListener('click', () => {
+        kind = k.value;
+        chips.forEach((c, i) => c.classList.toggle('on', kinds[i].value === kind));
+        sync();
+      });
+      return chip;
+    });
+
+    const on = h('input', { type: 'checkbox' }) as HTMLInputElement;
+    on.checked = old?.enabled ?? true;
+    const at = h('input', { type: 'datetime-local' }) as HTMLInputElement;
+    const oldAt = old?.at ? new Date(old.at) : undefined;
+    at.value = inputTime(oldAt && !Number.isNaN(oldAt.getTime()) ? oldAt : nextFullHour());
+    const every = h('select', { class: 'kb-select' }) as HTMLSelectElement;
+    const everyChoices = old?.every && !EVERY_CHOICES.includes(old.every) ? [...EVERY_CHOICES, old.every] : EVERY_CHOICES;
+    for (const e of everyChoices) every.append(h('option', { value: e }, everyLabel(e)));
+    every.value = old?.every ?? '1d';
+    const choice = (list: { value: string; label: string }[], cur: string) => {
+      const sel = h('select', { class: 'kb-select' }) as HTMLSelectElement;
+      const opts = list.filter((o) => o.value);
+      if (!opts.some((o) => o.value === cur)) opts.push({ value: cur, label: cur });
+      for (const o of opts) sel.append(h('option', { value: o.value }, o.label));
+      sel.value = cur;
+      return sel;
+    };
+    const model = choice(MODEL_CHOICES, old?.model ?? SCHEDULE_DEFAULTS.model);
+    const effort = choice(EFFORT_CHOICES, old?.effort ?? SCHEDULE_DEFAULTS.effort);
+    const wake = h('textarea', { class: 'kb-desc kb-wakeup', placeholder: 'What should they do when it fires?', rows: '4' }) as HTMLTextAreaElement;
+    wake.value = task?.wakeup ?? '';
+
+    const labelled = (label: string, el: HTMLElement, cls = 'kb-field') => h('label', { class: cls }, h('span', {}, label), el);
+    const everyField = labelled('How often', every);
+    const hint = h('div', { class: 'kb-note' });
+    const residents = new Set((this.building(buildingId)?.residents ?? []).map((r) => r.name.toLowerCase()));
+    const sync = () => {
+      box.style.display = kind === 'todo' ? 'none' : '';
+      everyField.style.display = kind === 'repeat' ? '' : 'none';
+      const name = who.value.trim();
+      hint.textContent = residents.has(name.toLowerCase())
+        ? `🌅 ${name} wakes up in a fresh session and does this, then leaves the result as a comment.`
+        : '🔔 Only a reminder for you: no villager of this house is assigned, so nobody wakes up.';
+    };
+    who.addEventListener('input', sync);
+
+    const box = h('div', { class: 'kb-sched-box' },
+      h('div', { class: 'kb-fields' },
+        labelled('Switch', h('span', { class: 'kb-show' }, on, 'On'), 'kb-field'),
+        labelled('Date and time', at), everyField, labelled('Model', model), labelled('Effort', effort)),
+      h('div', { class: 'kb-note' }, 'Levels a model doesn’t support are lowered automatically.'),
+      labelled('Wakeup instructions', wake),
+      hint);
+    const el = h('div', { class: 'kb-sched-edit' }, h('div', { class: 'row' }, h('span', { class: 'kb-count' }, 'When'), ...chips), box);
+    sync();
+
+    const get = (): { fields?: { schedule?: TaskSchedule; wakeup?: string }; error?: string } => {
+      if (kind === 'todo') return { fields: old ? { schedule: { ...old, trigger: 'todo' } } : {} };
+      const time = new Date(at.value);
+      if (on.checked && (!at.value || Number.isNaN(time.getTime()))) return { error: 'Pick a date and time for this card, or switch it off.' };
+      const schedule: TaskSchedule = {
+        trigger: kind, enabled: on.checked, model: model.value, effort: effort.value,
+        at: at.value && !Number.isNaN(time.getTime()) ? localIso(time) : undefined,
+        every: kind === 'repeat' ? every.value : undefined,
+      };
+      return { fields: { schedule, wakeup: wake.value } };
+    };
+    return { el, get };
   }
 
   /** The comment thread under a task: everyone's notes, oldest first, plus a box to add one. */
@@ -464,6 +604,10 @@ export class Boards {
           }
           this.net.send({ t: 'task.uncomment', buildingId, id: taskId, index: i, at: c.at });
         });
+        if (c.run) {
+          list.append(this.runComment(buildingId, task?.title ?? '', c, del));
+          return;
+        }
         list.append(h('div', { class: 'kb-comment' },
           h('div', { class: 'kb-comment-head' }, h('span', { class: 'who' }, c.author), h('span', { class: 'when', title: c.at }, ago(c.at)), h('div', { class: 'spacer' }), del),
           mdElement(c.text)));
@@ -502,6 +646,25 @@ export class Boards {
       }
     });
     return h('div', { class: 'kb-thread' }, heading, list, text, h('div', { class: 'row' }, h('span', { class: 'kb-count' }, 'as'), me, h('div', { class: 'spacer' }), send));
+  }
+
+  /** A scheduled run's comment: outcome icon, a few lines of the result, and the run's conversation. */
+  private runComment(buildingId: string, taskTitle: string, c: TaskComment, del: HTMLElement) {
+    const body = h('div', { class: 'kb-run-body clamped' }, mdElement(c.text));
+    const long = c.text.length > 240 || c.text.split('\n').length > 4;
+    const more = h('button', { class: 'kb-link' }, 'Show more');
+    more.addEventListener('click', () => {
+      const open = body.classList.toggle('clamped') === false;
+      more.textContent = open ? 'Show less' : 'Show more';
+    });
+    const b = this.building(buildingId);
+    const session = c.session;
+    const openRun = session && b ? h('button', { class: 'btn small', title: 'Read this run’s conversation, and carry on with it if you like' }, '💬 open this run') : null;
+    openRun?.addEventListener('click', () => this.onOpenRun?.(b!, session!, `${taskTitle} · ${ago(c.at)}`));
+    return h('div', { class: `kb-comment kb-run ${c.run}` },
+      h('div', { class: 'kb-comment-head' }, h('span', { title: c.run }, RUN_ICON[c.run!] ?? '⏰'), h('span', { class: 'who' }, c.author),
+        h('span', { class: 'when', title: c.at }, ago(c.at)), h('div', { class: 'spacer' }), openRun, del),
+      body, long ? more : null);
   }
 
   // --- managing columns ---------------------------------------------------------------
@@ -602,6 +765,45 @@ export class Boards {
 
   // --- the town square's notice board --------------------------------------------------
 
+  /** The master switch for scheduled cards, then what's running now and the next few to fire. */
+  private comingUp(rows: { board: Board; b: Building }[]) {
+    const on = this.saves.local<boolean>(SCHEDULE_SWITCH_KEY) === true;
+    const sw = h('button', { class: 'kb-switch' + (on ? ' on' : ''), title: 'Cards fire on their own only while this is on' }, `⏰ Scheduled runs: ${on ? 'on' : 'off'}`);
+    sw.addEventListener('click', () => {
+      this.saves.set(SCHEDULE_SWITCH_KEY, !on);
+      this.show({ kind: 'town' }, true);
+    });
+    const open = (b: Building, t: Task) => {
+      this.fromTown = true;
+      this.show({ kind: 'edit', buildingId: b.id, task: t });
+    };
+    const item = (b: Building, t: Task, lead: string, extra?: string) => {
+      const row = h('button', { class: 'kb-town-task' }, h('span', { class: 'kb-pill' }, lead), h('span', { class: 't' }, t.title),
+        h('span', { class: 'who' }, `🏡 ${b.name.split('/').pop()}`), t.assignee ? h('span', { class: 'who' }, `@${t.assignee}`) : null, extra ? h('span', {}, extra) : null);
+      row.addEventListener('click', () => open(b, t));
+      return row;
+    };
+    const find = (buildingId: string, taskId: string) => {
+      const r = rows.find((x) => x.b.id === buildingId);
+      const t = r?.board.tasks.find((x) => x.id === taskId);
+      return r && t ? { b: r.b, t } : undefined;
+    };
+    const items: HTMLElement[] = [];
+    for (const r of this.store.runs) {
+      const f = find(r.buildingId, r.taskId);
+      if (f) items.push(item(f.b, f.t, this.runText(r)));
+    }
+    const upcoming = rows
+      .flatMap(({ board, b }) => board.tasks.filter((t) => isArmed(t.schedule)).map((t) => ({ b, t, at: new Date(t.schedule!.at!) })))
+      .filter((u) => !this.runOf(u.b.id, u.t.id))
+      .sort((x, y) => x.at.getTime() - y.at.getTime())
+      .slice(0, 5);
+    for (const u of upcoming) items.push(item(u.b, u.t, `⏰ ${when(u.t.schedule!.at!)}`));
+    return h('div', { class: 'kb-town-row' }, h('div', { class: 'row' }, h('span', { class: 'kb-town-head' }, h('span', { class: 'name' }, 'Coming up')), h('div', { class: 'spacer' }), sw),
+      on ? null : h('div', { class: 'kb-note' }, 'Switched off: no card will wake anyone or remind you until you turn it on.'),
+      items.length ? h('div', { class: 'kb-town-tasks' }, ...items) : h('div', { class: 'kb-note' }, 'Nothing is scheduled. Open a card and pick Once or Repeat.'));
+  }
+
   private renderTown() {
     const all = [...(this.store.boards?.values() ?? [])];
     const rows = all
@@ -616,6 +818,10 @@ export class Boards {
     const body = h('div', { class: 'kb' }, h('div', { class: 'kb-toolbar' }, search));
     const list = h('div', { class: 'kb-town ui-scroll' });
     body.append(list);
+    if (!this.townQ.trim()) {
+      const soon = this.comingUp(rows);
+      if (soon) list.append(soon);
+    }
     const match = matcher(this.townQ);
     const searching = Boolean(this.townQ.trim());
     let total = 0;

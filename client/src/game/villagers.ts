@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { RunInfo } from '../../../shared/tasks.ts';
 import type { AgentInfo, Building, Look, Resident, SessionSummary, SoulsState, Species, VisitorInfo, WorldState } from '../../../shared/protocol.ts';
 import { Character, type Action } from './character.ts';
 import type { Effects } from './effects.ts';
@@ -145,6 +146,8 @@ export class Director {
   private sessions = new Map<string, SessionSummary>();
   /** Villager souls (moods, who is dreaming); set by the app. */
   souls: () => SoulsState = () => ({ moods: {}, dreaming: [] });
+  /** Scheduled cards due or running right now; set by the app. */
+  runs: () => RunInfo[] = () => [];
   private chairs = new Map<string, THREE.Object3D>(); // residentId -> chair pivot
   private lastPlan = 0;
   onSpeak?: (actor: Actor) => void;
@@ -247,6 +250,12 @@ export class Director {
   /** The villager's mood line (emoji first), if their soul has one. */
   moodOf(a: Actor): string | undefined {
     return a.kind === 'resident' ? this.souls().moods[a.id] : undefined;
+  }
+
+  /** ⏰ while a card's run is on this villager (or waiting for them), shown on and off so other emotes still get a turn. */
+  private alarmEmote(a: Actor, s: SessionSummary | undefined, t: number): Emote | null {
+    const mine = s?.run || (a.kind === 'resident' && this.runs().some((r) => r.state === 'queued' && r.characterId === a.id));
+    return mine && Math.sin(t * 0.7 + hashStr(a.id)) > -0.2 ? 'alarm' : null;
   }
 
   private moodEmote(a: Actor): Emote | null {
@@ -361,7 +370,7 @@ export class Director {
       if (type === 'seat' || type === 'dream') {
         goal = this.seatGoal(a);
         const mood = this.moodEmote(a);
-        emote = type === 'dream' ? 'dream' : mood && Math.sin(t * 0.3 + hashStr(a.id)) > 0.2 ? mood : null;
+        emote = type === 'dream' ? 'dream' : this.alarmEmote(a, s, t) ?? (mood && Math.sin(t * 0.3 + hashStr(a.id)) > 0.2 ? mood : null);
       } else if (type === 'leave') {
         goal = {
           key: 'leave', pos: plaza.officeDoor.clone(), face: Math.PI, action: 'wave',
@@ -373,7 +382,7 @@ export class Director {
         const action: Action = Math.floor((t + hashStr(a.id) % 40) / 25) % 3 === 2 ? 'water' : 'hoe';
         goal = { key: `work:${i}:${action}`, pos: frameToWorld(f, spot.x, spot.z), face: frameFace(f, spot.face), action };
         const mode = s?.activity?.mode;
-        emote = mode === 'read' ? 'read' : mode === 'write' ? 'write' : 'think';
+        emote = this.alarmEmote(a, s, t) ?? (mode === 'read' ? 'read' : mode === 'write' ? 'write' : 'think');
       } else if (type === 'attention') {
         const i = attention.get(b.id)!.indexOf(a);
         const spot = attentionSpot(spots, i);
@@ -394,7 +403,7 @@ export class Director {
           };
         }
         const mood = this.moodEmote(a);
-        emote = Math.sin(t * 0.4 + hashStr(a.id)) > 0.85 ? 'note' : mood && Math.sin(t * 0.3 + hashStr(a.id)) > 0.2 ? mood : null;
+        emote = this.alarmEmote(a, s, t) ?? (Math.sin(t * 0.4 + hashStr(a.id)) > 0.85 ? 'note' : mood && Math.sin(t * 0.3 + hashStr(a.id)) > 0.2 ? mood : null);
       }
       if (a.goal?.key !== goal.key) {
         a.speed = type === 'attention' ? 4.8 : a.kind === 'mercenary' ? 3.8 : 3.4;

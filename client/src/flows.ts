@@ -1103,6 +1103,29 @@ export class Flows {
     await this.startJob(b, { ...cont, resume: v.sessionId, resumeCwd: v.cwd });
   }
 
+  /** A scheduled card's past run, opened from its comment: read it, and carry on with it if wanted. */
+  async openRun(b: Building, sessionId: string, title: string) {
+    const { panel, net, store, dialog, island } = this.app;
+    if (this.talking || this.chatting || dialog.isOpen) return;
+    this.chatting = true;
+    try {
+      const entries = await net.historyLoad(b.id, sessionId);
+      const item: HistoryItem = { sessionId, title, lastModified: Date.now() };
+      const cont = await resumeForm(panel, store.world!, b, item, entries, { who: 'the villager', color: '#c08a4e' });
+      if (!cont) return;
+      island.player.enabled = false;
+      island.player.clearKeys();
+      island.player.autoTarget = undefined;
+      dialog.open({ name: 'Notebook', color: '#c08a4e', voice: 0.55 });
+      await this.startJob(b, { ...cont, resume: sessionId });
+    } catch (err) {
+      this.app.hud.toast(`📜 ${(err as Error).message}`, 'error');
+    } finally {
+      if (dialog.isOpen) dialog.close();
+      this.chatting = false;
+    }
+  }
+
   async confirmLeave(): Promise<boolean> {
     const live = this.app.store.live().filter((s) => s.status !== 'closed').length;
     return confirmBox(this.app.panel, {

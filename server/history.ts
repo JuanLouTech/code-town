@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { getSessionMessages, listSessions } from '@anthropic-ai/claude-agent-sdk';
-import type { HistoryItem, TranscriptEntry } from '../shared/protocol.ts';
+import { type HistoryItem, NUDGE_PREFIX, type TranscriptEntry } from '../shared/protocol.ts';
 import { describeTool } from './tools.ts';
 
 const MAX_ENTRIES = 600;
@@ -50,7 +50,7 @@ export async function loadTranscript(sessionId: string, dir: string, cwd = dir):
     const content = (m.message as { content?: unknown } | undefined)?.content;
     if (m.type === 'user') {
       const text = userText(content);
-      if (text) out.push({ id: randomUUID(), ts: 0, kind: 'user', text });
+      if (text) out.push({ id: randomUUID(), ts: 0, kind: text.startsWith(NUDGE_PREFIX) ? 'nudge' : 'user', text });
     } else if (m.type === 'assistant' && Array.isArray(content)) {
       for (const b of content as Block[]) {
         if (b.type === 'text' && b.text?.trim()) {
