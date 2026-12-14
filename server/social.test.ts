@@ -7,7 +7,7 @@ import { after, test } from 'node:test';
 import { TOWN_DEFAULTS, type ConvoInfo, type SessionSummary } from '../shared/protocol.ts';
 import {
   ENERGY_REFILL_MS, TIES_MAX, TIE_COOL_MS, affinityAt, chattyWindow, energyAt, nextTie, partnerWeight, pruneTies, rippleChance, tankFor, wakeDelayMs,
-  type Tie,
+  type Felt, type Tie,
 } from '../shared/social.ts';
 import type { Convos } from './convos.ts';
 import type { SessionManager } from './sessions.ts';
@@ -215,20 +215,30 @@ test('a wakeup respects the gates: unknown usage, budget, a chat going, cooling 
 
 // ── Stage 3b: relationships and ripples ─────────────────────────────────
 
-test('ties: every chat adds a point (warmer two, cooler none), facts newest first, a week apart cools one', () => {
+test('ties: gains shrink near the top, cooler costs a point, facts newest first, six days apart cools one', () => {
   const now = Date.parse('2026-12-14T12:00:00Z');
   let tie = nextTie(undefined, { name: 'Bo', felt: 'warmer', fact: 'loves trains' }, now);
-  assert.deepEqual(tie, { name: 'Bo', affinity: 2, talks: 1, last: new Date(now).toISOString(), facts: ['loves trains'] });
-  tie = nextTie(tie, { name: 'Bo', fact: 'naps at noon' }, now);
+  assert.deepEqual(tie, { name: 'Bo', affinity: 1.5, talks: 1, last: new Date(now).toISOString(), facts: ['loves trains'] });
+  tie = nextTie(tie, { name: 'Bo', fact: 'naps at noon' }, now); // same: 0.4 × 0.85 = 0.34
+  assert.equal(tie.affinity, 1.84);
   tie = nextTie(tie, { name: 'Bo', felt: 'cooler', fact: 'hums a lot' }, now);
-  assert.equal(tie.affinity, 3);
+  assert.equal(tie.affinity, 0.84);
   assert.equal(tie.talks, 3);
   assert.deepEqual(tie.facts, ['hums a lot', 'naps at noon']);
-  assert.equal(affinityAt(tie, now + TIE_COOL_MS), 2);
-  assert.equal(affinityAt(tie, now + 10 * TIE_COOL_MS), 0);
+  assert.equal(nextTie({ ...tie, affinity: 0.5 }, { name: 'Bo', felt: 'cooler' }, now).affinity, 0);
+  const four = { ...tie, affinity: 4 };
+  assert.equal(affinityAt(four, now + TIE_COOL_MS), 3);
+  assert.equal(affinityAt(four, now + 10 * TIE_COOL_MS), 0);
   assert.equal(affinityAt(undefined, now), 0);
-  // At most 10, at most TIES_MAX ties, the faintest dropped and faded ones gone.
-  assert.equal(nextTie({ ...tie, affinity: 9.5 }, { name: 'Bo', felt: 'warmer' }, now).affinity, 10);
+  // Near the top a warm chat barely moves it, and nothing passes 10.
+  assert.equal(nextTie({ ...tie, affinity: 9 }, { name: 'Bo', felt: 'warmer' }, now).affinity, 9.15);
+  assert.equal(nextTie({ ...tie, affinity: 10 }, { name: 'Bo', felt: 'warmer' }, now).affinity, 10);
+  // A pair chatting daily, mostly 'same', settles as good friends rather than maxing out in a fortnight.
+  let daily: Tie | undefined;
+  const felts: (Felt | undefined)[] = ['warmer', 'same', 'same', 'same', 'cooler', 'same', 'warmer', 'same', 'same', 'same'];
+  for (let d = 0; d < 30; d++) daily = nextTie(daily, { name: 'Bo', felt: felts[d % felts.length] }, now + d * 86_400_000);
+  const a = affinityAt(daily, now + 29 * 86_400_000);
+  assert.ok(a > 2 && a < 7, `daily chats settle mid-range, got ${a}`);
   const many: Record<string, Tie> = {};
   for (let k = 0; k < TIES_MAX + 3; k++) many[`v${k}`] = { name: `V${k}`, affinity: k / 2, talks: 1, last: new Date(now).toISOString(), facts: [] };
   const kept = pruneTies(many, now);
@@ -250,11 +260,11 @@ test('relationships.json: a chat writes both sides, they read back, friends come
   social.recordChat(ids[0], [{ id: ids[1], name: 'Bo', felt: 'warmer', fact: 'grows radishes' }, { id: ids[2], name: 'Cy' }]);
   social.recordChat(ids[0], [{ id: ids[1], name: 'Bo' }]);
   const ties = social.tiesOf(ids[0]);
-  assert.equal(ties[ids[1]].affinity, 3);
+  assert.ok(Math.abs(ties[ids[1]].affinity - 1.84) < 0.01); // warmer 1.5, then same 0.4 × 0.85
   assert.deepEqual(ties[ids[1]].facts, ['grows radishes']);
-  assert.equal(ties[ids[2]].affinity, 1);
+  assert.ok(Math.abs(ties[ids[2]].affinity - 0.4) < 0.01);
   assert.deepEqual(social.friends(ids[0]).map((f) => f.name), ['Bo', 'Cy']);
-  assert.ok(Math.abs(social.affinity(ids[0], ids[1]) - 3) < 0.01);
+  assert.ok(Math.abs(social.affinity(ids[0], ids[1]) - 1.84) < 0.01);
   assert.equal(social.affinity(ids[1], ids[0]), 0); // each side keeps their own
   const file = JSON.parse(fs.readFileSync(path.join(souls.dirFor(ids[0], false)!, 'relationships.json'), 'utf8'));
   assert.equal(file[ids[1]].name, 'Bo');
@@ -274,9 +284,10 @@ test('friends visit friends: affinity weighs who a wakeup goes to see', async ()
   const friends = town([s, s, s]);
   friends.social.recordChat(ids[0], [{ id: ids[2], name: 'Cy', felt: 'warmer' }]);
   for (let k = 0; k < 4; k++) friends.social.recordChat(ids[0], [{ id: ids[2], name: 'Cy', felt: 'warmer' }]);
-  const b = clock(friends.social, friends.budget, [0, 0.3, 0.9]);
+  assert.ok(Math.abs(friends.social.affinity(ids[0], ids[2]) - 5.56) < 0.01); // five warm chats: good friends, not maxed
+  const b = clock(friends.social, friends.budget, [0, 0.4, 0.9]);
   await b.w.nudge();
-  assert.equal(b.begun[0].to, ids[2]); // Cy (affinity 10) weighs 3×: 0.3 now lands on them
+  assert.equal(b.begun[0].to, ids[2]); // Cy weighs 2.1× Bo: 0.4 lands on them (it'd be Bo between equals)
 });
 
 const ended = (villagers: string[], tellers: { id: string; news: string }[], gen?: number) => ({

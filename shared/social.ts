@@ -82,8 +82,8 @@ export interface Tie {
 export type Felt = 'warmer' | 'same' | 'cooler';
 
 export const AFFINITY_MAX = 10;
-/** Friendships cool by one point for every week without a chat. */
-export const TIE_COOL_MS = 7 * 24 * 60 * 60_000;
+/** Friendships cool by one point for every six days without a chat (so they need keeping up). */
+export const TIE_COOL_MS = 6 * 24 * 60 * 60_000;
 /** A villager keeps at most this many ties (the faintest goes first). */
 export const TIES_MAX = 15;
 export const TIE_FACTS = 2;
@@ -95,16 +95,25 @@ export function affinityAt(tie: Pick<Tie, 'affinity' | 'last'> | undefined, now 
   return Math.max(0, Math.min(AFFINITY_MAX, tie.affinity - since / TIE_COOL_MS));
 }
 
-/** A chat adds a point; feeling warmer adds one more, cooler takes it back. */
-export const feltDelta = (felt: Felt | undefined) => (felt === 'warmer' ? 2 : felt === 'cooler' ? 0 : 1);
+/**
+ * How much one chat moves affinity. Gains shrink with the room left below the top, so closeness
+ * takes many good chats and 10 is only ever approached; a chat that leaves things the same is a
+ * small nudge of familiarity, and feeling cooler costs a full point.
+ */
+export function feltDelta(felt: Felt | undefined, affinity: number): number {
+  if (felt === 'cooler') return -1;
+  const room = Math.max(0, 1 - affinity / AFFINITY_MAX);
+  return (felt === 'warmer' ? 1.5 : 0.4) * room;
+}
 
 /** The tie after one more chat. */
 export function nextTie(tie: Tie | undefined, chat: { name: string; felt?: Felt; fact?: string }, now = Date.now()): Tie {
   const fact = chat.fact?.replace(/\s+/g, ' ').trim().slice(0, 120);
   const facts = [...(fact ? [fact] : []), ...(tie?.facts ?? []).filter((f) => f !== fact)].slice(0, TIE_FACTS);
+  const was = affinityAt(tie, now);
   return {
     name: chat.name,
-    affinity: Math.round(Math.min(AFFINITY_MAX, affinityAt(tie, now) + feltDelta(chat.felt)) * 100) / 100,
+    affinity: Math.round(Math.max(0, Math.min(AFFINITY_MAX, was + feltDelta(chat.felt, was))) * 100) / 100,
     talks: (tie?.talks ?? 0) + 1,
     last: new Date(now).toISOString(),
     facts,

@@ -854,7 +854,7 @@ export class Convos extends EventEmitter {
         ? [
           '- This is your last line: say goodbye in a few words, in character.',
           '- Fill "remember" with one short note (under 20 words) worth keeping from this chat, written as your own note, e.g. "Mochi naps on the porch every afternoon". Leave it empty if nothing stood out.',
-          '- Fill "about" with one entry per other villager in the circle (not the player): "fact" is one short thing you learned or noticed about them in this chat (under 15 words, or empty); "felt" is whether you feel warmer, the same or cooler towards them now. Be honest: most chats leave things the same.',
+          '- Fill "about" with one entry per other villager in the circle (not the player): "fact" is one short thing you learned or noticed about them in this chat (under 15 words, or empty); "felt" is whether you feel warmer, the same or cooler towards them now. Be honest: most chats leave things the same, and say cooler when something grated.',
           '- Fill "pass_on" with one short sentence from this chat worth telling another neighbour (news, a funny moment, a question to ask around), or leave it empty. Small talk only, nothing about work.',
         ]
         : [
