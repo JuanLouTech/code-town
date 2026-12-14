@@ -58,6 +58,8 @@ export class Actor {
   /** After a chat, stay put until this time (quick follow-ups shouldn't send them back and forth). */
   lingerUntil = 0;
   lingerAction: Action = 'idle';
+  /** A goodbye wave (body language, not words) while lingering, until this time. */
+  waveUntil = 0;
   sessionId?: string;
   /** The conversation whose circle this villager is standing in (see Director.convoCircle). */
   convoId?: string;
@@ -104,7 +106,7 @@ export class Actor {
     if (t < this.lingerUntil) {
       this.char.seatY = 0;
       root.position.y = 0;
-      this.char.setAction(this.lingerAction);
+      this.char.setAction(t < this.waveUntil ? 'wave' : this.lingerAction);
       this.char.update(dt, t, camera);
       return;
     }

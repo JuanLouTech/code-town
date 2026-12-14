@@ -8,6 +8,24 @@ export interface Speaker {
   name: string;
   color: string;
   voice: number;
+  /** Plain facts under the name (house, mood line), not spoken. */
+  facts?: string;
+}
+
+/** Options for a line in the bubble. */
+export interface ShowOpts {
+  /** Claude's markdown (otherwise light HTML where `**bold**` works). */
+  md?: boolean;
+  type?: boolean;
+  detail?: HTMLElement;
+  keepChoices?: boolean;
+  /**
+   * A line from the island itself (state, errors), not the speaker: a neutral centred pill,
+   * shown at once and without the speaker's voice.
+   */
+  harness?: boolean | 'error';
+  /** A small neutral label above the text (light HTML), e.g. what a reply answers. */
+  tag?: string;
 }
 
 export interface Choice<T> {
@@ -45,6 +63,8 @@ export class Dialog {
   layer = el('div', 'dialog-layer');
   private box = el('div', 'dialog');
   private nameEl = el('div', 'dialog-name');
+  private factsEl = el('div', 'dialog-facts');
+  private tagEl = el('div', 'dialog-tag');
   private toolsEl = el('div', 'dialog-tools');
   private textEl = el('div', 'dialog-text ui-scroll');
   private detailEl = el('div', 'dialog-detail ui-scroll');
@@ -64,7 +84,7 @@ export class Dialog {
   onToast?: (text: string) => void;
 
   constructor(root: HTMLElement, private voice: Voice) {
-    this.box.append(this.nameEl, this.toolsEl, this.textEl, this.detailEl, this.statusEl, this.composeEl, this.nextEl);
+    this.box.append(this.nameEl, this.toolsEl, this.factsEl, this.tagEl, this.textEl, this.detailEl, this.statusEl, this.composeEl, this.nextEl);
     this.layer.append(this.box, this.choicesEl);
     root.append(this.layer);
     this.detailEl.style.display = 'none';
@@ -87,6 +107,7 @@ export class Dialog {
     this.speaker = sp;
     this.nameEl.textContent = sp.name;
     this.nameEl.style.background = sp.color;
+    this.factsEl.textContent = sp.facts ?? '';
     this.layer.classList.add('open');
     this.isOpen = true;
     this.setTools([]);
@@ -146,12 +167,16 @@ export class Dialog {
    * Puts text in the bubble. NPC lines are light HTML (`**bold**` works);
    * pass `md` for Claude's markdown replies. Long texts skip the typewriter.
    */
-  show(content: string, opts: { md?: boolean; type?: boolean; detail?: HTMLElement; keepChoices?: boolean } = {}): Promise<void> {
+  show(content: string, opts: ShowOpts = {}): Promise<void> {
     if (!opts.keepChoices) this.clearChoices();
     this.setDetail(opts.detail);
-    const html = opts.md ? renderMarkdown(content) : content.replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>');
+    this.tagEl.innerHTML = opts.tag ?? '';
+    let html = opts.md ? renderMarkdown(content) : content.replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>');
+    if (opts.harness) html = `<div class="dialog-harness${opts.harness === 'error' ? ' error' : ''}">${html}</div>`;
     this.textEl.classList.toggle('md', Boolean(opts.md));
-    const type = opts.type ?? content.length <= TYPE_LIMIT;
+    this.textEl.classList.toggle('harness', Boolean(opts.harness));
+    // The typewriter (and its voice) belongs to the speaker; the island's own lines just appear.
+    const type = !opts.harness && (opts.type ?? content.length <= TYPE_LIMIT);
     this.textEl.scrollTop = 0;
     if (!type) {
       this.token++;
@@ -161,6 +186,19 @@ export class Dialog {
       return Promise.resolve();
     }
     return this.type(html);
+  }
+
+  /** Neutral "thinking" dots in the bubble, until the speaker's real words arrive. */
+  thinking(opts: { keepChoices?: boolean } = {}) {
+    if (!opts.keepChoices) this.clearChoices();
+    this.setDetail();
+    this.tagEl.innerHTML = '';
+    this.token++;
+    this.typing = false;
+    this.textEl.scrollTop = 0;
+    this.textEl.classList.remove('md');
+    this.textEl.classList.add('harness');
+    this.textEl.innerHTML = '<span class="dialog-thinking dots" aria-label="Thinking"><i></i><i></i><i></i></span>';
   }
 
   private linkify() {
@@ -237,13 +275,13 @@ export class Dialog {
     });
   }
 
-  async say(html: string, opts: { detail?: HTMLElement; md?: boolean } = {}): Promise<void> {
+  async say(html: string, opts: Omit<ShowOpts, 'keepChoices'> = {}): Promise<void> {
     await this.show(html, opts);
     if (!this.isOpen) return;
     await this.waitAdvance();
   }
 
-  async ask<T>(html: string, items: Choice<T>[], opts: { detail?: HTMLElement; cancel?: T; md?: boolean } = {}): Promise<T> {
+  async ask<T>(html: string, items: Choice<T>[], opts: Omit<ShowOpts, 'keepChoices'> & { cancel?: T } = {}): Promise<T> {
     await this.show(html, opts);
     const v = await this.choose(items, opts);
     return (v === INTERRUPTED ? opts.cancel : v) as T;

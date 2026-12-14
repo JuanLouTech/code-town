@@ -308,6 +308,24 @@ textarea, input, select { font-family: var(--font); color: var(--ink); }
 }
 .letter-tab-new:hover { background: var(--yellow); border-color: var(--yellow); color: var(--ink); }
 .dialog-text b, .dialog-text strong { color: var(--teal-dark); }
+.dialog-facts { margin: -14px 0 8px; font-size: 13px; font-weight: 800; color: var(--ink-soft); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dialog-facts:empty, .dialog-tag:empty { display: none; }
+.dialog-tag {
+  width: fit-content; max-width: 100%; margin-bottom: 8px; padding: 3px 12px; border-radius: 999px; background: #f6efdf;
+  color: var(--ink-soft); font-size: 13px; font-weight: 800; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.dialog-tag code { font-family: var(--mono); font-size: 0.9em; }
+/* Lines from the island itself (state, errors) rather than the villager: a neutral centred pill. */
+.dialog-text.harness { display: flex; flex-direction: column; white-space: normal; }
+.dialog-harness {
+  margin: auto; max-width: 100%; padding: 8px 20px; border-radius: 20px; background: #f6efdf; color: var(--ink-soft);
+  font-size: 16px; font-weight: 800; line-height: 1.45; text-align: center;
+}
+.dialog-harness.error { background: #fff1ee; border: 2px solid #ffc5bb; color: #a33a2e; }
+.dialog-harness p { margin: 0.25em 0; }
+.dialog-harness pre { text-align: left; }
+.dialog-thinking { margin: auto; color: var(--ink-soft); gap: 6px; }
+.dialog-thinking i { width: 11px; height: 11px; }
 .dialog-text code { font-family: var(--mono); font-size: 0.85em; background: #f3ead6; padding: 1px 6px; border-radius: 6px; }
 .dialog-detail {
   margin-top: 12px; max-height: 190px; overflow: auto; background: #fff; border: 2px dashed var(--line);

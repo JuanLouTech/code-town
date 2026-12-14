@@ -45,10 +45,6 @@ export interface Garage {
 
 const pick = <T,>(arr: T[]) => arr[Math.floor(Math.random() * arr.length)];
 
-const HELLOS = ['Oh, hi there!', 'Hey hey!', 'Well, hello!', 'Howdy, neighbour!', 'Oh! You startled me!', 'Hiya!'];
-const BYES = ['See you around! 🌸', 'Have a lovely day!', 'Come back anytime!', 'Toodle-oo!', 'Bye bye! 👋'];
-const THINKING = ['Hmm, let me think… 🤔', 'Ooh, good one. Thinking… 💭', 'Let me see… 🧐', 'On it! Give me a sec… 🌱'];
-
 function place(b: Building) {
   return b.role === 'main' ? `the **${b.name}** town hall` : `**${b.name.split('/').pop()}**`;
 }
@@ -91,6 +87,18 @@ function workingStatus(s: SessionSummary) {
 
 /** `! cmd` runs a shell command (bash mode); its output comes back as a side note. */
 const isBang = (text: string) => text.startsWith('!');
+
+/**
+ * Villagers who are Claude sessions only say what their session really says. Anything else the
+ * bubble needs to tell the player (state, errors) is a neutral harness line: `{ harness: true }`.
+ */
+const HARNESS = { harness: true } as const;
+
+/** The server words permission prompts as the villager asking ("May I run this command?"); say it neutrally. */
+function permissionLine(title: string) {
+  const m = title.match(/^May I (.+)\?$/);
+  return m ? `🔐 Wants to ${m[1]}` : `🔐 ${title}`;
+}
 
 export class Flows {
   talking?: Actor;
@@ -155,7 +163,7 @@ export class Flows {
     actor.talking = true;
     actor.talkTarget = player.pos;
     player.facing = Math.atan2(actor.pos.x - player.pos.x, actor.pos.z - player.pos.z);
-    dialog.open({ name: actor.name, color: colorFor(actor.look.species), voice: actor.voice });
+    dialog.open({ name: actor.name, color: colorFor(actor.look.species), voice: actor.voice, facts: this.factsOf(actor) });
     try {
       if (actor.id === 'npc:receptionist') await this.receptionist(actor);
       else if (actor.id === 'npc:architect') await this.architect();
@@ -175,8 +183,24 @@ export class Flows {
       actor.talkTarget = undefined;
       // Hang around for a moment before walking off, in case there's a quick follow-up.
       actor.lingerUntil = actor.now + 3;
+      // No goodbye line: villagers who are sessions just wave (off to chat? the circle calls them away first).
+      if (actor.kind === 'resident' || actor.kind === 'mercenary' || actor.kind === 'visitor') actor.waveUntil = actor.now + 1.5;
       this.talking = undefined;
     }
+  }
+
+  /** An error as a harness line (escaped HTML in). */
+  private oops(html: string) {
+    return this.app.dialog.say(`⚠️ ${html}`, { harness: 'error' });
+  }
+
+  /** The facts under a villager's name: where they live, and their mood line in their own words. */
+  private factsOf(actor: Actor): string | undefined {
+    const b = actor.building;
+    if (!b || (actor.kind !== 'resident' && actor.kind !== 'mercenary')) return undefined;
+    const house = b.role === 'main' ? `🏛️ ${b.name} town hall` : `🏡 ${b.name.split('/').pop()}`;
+    const mood = this.app.island.director.moodOf(actor);
+    return [actor.kind === 'mercenary' ? `🧑‍🌾 farmhand · ${house}` : house, mood].filter(Boolean).join(' · ');
   }
 
   private mailbox(actor: Actor, sessionId?: string, run?: string) {
@@ -208,7 +232,7 @@ export class Flows {
     const terminal = TERMINAL_COMMANDS.find((c) => c.name === name);
     if (terminal && (terminal.force || !has(sdk))) {
       this.mailbox(actor, id, `claude ${shellQuote(text)}`);
-      await tell(`📮 /${name} needs a real terminal, so I opened a mailbox and ran it there. When you're done, press 🔌 Reconnect (or type /reconnect) so I pick up the new credentials without restarting.`);
+      await tell(`📮 /${name} needs a real terminal, so it’s running in the mailbox. When you’re done, press 🔌 Reconnect (or type /reconnect) to pick up new credentials without restarting.`);
       return true;
     }
     if (sdk.length && !has(this.commandsFor(id))) {
@@ -235,32 +259,35 @@ export class Flows {
 
   // --- residents -----------------------------------------------------------------
 
+  /** A villager with no session open: no greeting, just the player's options. Their first words come from their session. */
   private async idle(actor: Actor) {
     const { dialog } = this.app;
     const b = actor.building!;
-    dialog.setTools([{ label: '📮 Mailbox', key: 'T', onClick: () => this.mailbox(actor) }]);
-    // Residents only (hired hands don't have neighbours), and only while the town's budget allows chatter.
-    const why = actor.kind === 'resident' ? this.app.convos.whyBusy(actor) ?? this.app.convos.blocked : undefined;
-    const c = await dialog.ask(`${pick(HELLOS)} I'm **${actor.name}**, I look after ${place(b)}. Need something done?`, [
-      { label: '🌱 I have a job for you', value: 'new' },
-      { label: '📜 Let’s pick up an old job', value: 'resume' },
-      { label: '📮 Open the mailbox (terminal)', value: 'mail' },
-      ...(actor.kind === 'resident' ? [{ label: '💬 Go chat with…', value: 'chat', hint: why }] : []),
-      { label: '👋 Just saying hi!', value: 'bye' },
-    ], { cancel: 'bye' });
-    if (c === 'chat') {
-      if (why) await dialog.say(`Not right now: ${why}.`);
-      else if (await this.app.convos.pickPartner(actor)) return; // off they go; the dialog closes
-      await this.idle(actor);
-    } else if (c === 'new') await this.newJob(actor, b, false);
-    else if (c === 'resume') await this.resume(actor, b);
-    else if (c === 'mail') {
-      this.mailbox(actor);
-      await dialog.say('There you go! Whatever you write in the letter runs right here in my folder. ✉️');
-    } else await dialog.say(pick(BYES));
+    for (;;) {
+      dialog.setTools([{ label: '📮 Mailbox', key: 'T', onClick: () => this.mailbox(actor) }]);
+      // Residents only (hired hands don't have neighbours), and only while the town's budget allows chatter.
+      const why = actor.kind === 'resident' ? this.app.convos.whyBusy(actor) ?? this.app.convos.blocked : undefined;
+      const c = await dialog.ask('🪑 No job open', [
+        { label: '🌱 Start something new', value: 'new' },
+        { label: '📜 Pick up an old conversation', value: 'resume' },
+        { label: '📮 Mailbox (terminal)', value: 'mail' },
+        ...(actor.kind === 'resident' ? [{ label: '💬 Go chat with…', value: 'chat', hint: why }] : []),
+        { label: '👋 Never mind', value: 'bye' },
+      ], { cancel: 'bye', ...HARNESS });
+      if (c === 'chat') {
+        if (why) await dialog.say(`💬 Not right now: ${why}`, HARNESS);
+        else if (await this.app.convos.pickPartner(actor)) return; // off they go; the dialog closes
+        continue;
+      }
+      if (c === 'new' && !(await this.newJob(actor, b, false))) continue;
+      if (c === 'resume' && !(await this.resume(actor, b))) continue;
+      if (c === 'mail') this.mailbox(actor);
+      return;
+    }
   }
 
-  private async newJob(actor: Actor, b: Building, hire: boolean) {
+  /** Resolves true once a job started (or the farmhand left), false to go back to the options. */
+  private async newJob(actor: Actor, b: Building, hire: boolean): Promise<boolean> {
     const { dialog, panel, net, store } = this.app;
     const color = colorFor(actor.look.species);
     const job = await jobForm(panel, store.world!, b, {
@@ -269,57 +296,57 @@ export class Flows {
       color,
     });
     if (!job) {
-      await dialog.say('No worries, maybe later!');
-      return;
+      if (hire) await dialog.say('No worries, maybe later!'); // the Hiring Office (a shopkeeper) may say so
+      return false;
     }
     const res = await net.start({ buildingId: b.id, characterId: hire ? undefined : actor.id, hire, prompt: job.prompt, opts: job.opts });
     if (res.error || !res.id) {
-      await dialog.say(`Oh no… ${escapeHtml(res.error ?? 'that didn’t work')}`);
-      return;
+      await this.oops(escapeHtml(res.error ?? 'The job didn’t start'));
+      return false;
     }
     if (hire) {
       const s = store.sessions.get(res.id);
       await dialog.say(`Wonderful! **${s?.mercenary?.name ?? 'A farmhand'}** is heading to ${place(b)} right now. 🧑‍🌾`);
-      return;
+      return true;
     }
-    // Stay in the conversation: quick questions get answered right here.
+    // Stay in the conversation: their first words are the real reply, and quick questions get answered right here.
     await this.live(actor, res.id);
+    return true;
   }
 
-  private async resume(actor: Actor, b: Building) {
+  /** Resolves true once an old conversation is picked up, false to go back to the options. */
+  private async resume(actor: Actor, b: Building): Promise<boolean> {
     const { dialog, panel, net, store } = this.app;
     const color = colorFor(actor.look.species);
-    void dialog.show('Let me check my notebook… 📒');
+    void dialog.show('📒 Loading old conversations…', HARNESS);
     const items = await net.history(b.id);
     if (!items.length) {
-      await dialog.say('Hmm, my notebook is empty. We haven’t done any jobs here yet!');
-      return;
+      await dialog.say('📒 No old conversations here yet', HARNESS);
+      return false;
     }
     for (;;) {
       const it = await historyPicker(panel, items, { title: `📒 ${actor.name}'s old jobs at ${b.name}`, color });
-      if (!it) {
-        await dialog.say('Alright, some other time!');
-        return;
-      }
-      void dialog.show(`Ah yes, “${escapeHtml(it.title)}” from ${timeAgo(it.lastModified)}…`);
+      if (!it) return false;
+      void dialog.show(`📜 “${escapeHtml(it.title)}” · ${timeAgo(it.lastModified)}`, HARNESS);
       const entries = await net.historyLoad(b.id, it.sessionId);
       const cont = await resumeForm(panel, store.world!, b, it, entries, { who: actor.name, color });
       if (!cont) continue;
       const res = await net.start({
         buildingId: b.id, characterId: actor.id, prompt: cont.prompt, opts: cont.opts, resume: it.sessionId, resumeCwd: it.cwd,
       });
-      if (res.error || !res.id) await dialog.say(`Oh no… ${escapeHtml(res.error ?? 'that didn’t work')}`);
-      else await this.live(actor, res.id);
-      return;
+      if (res.error || !res.id) {
+        await this.oops(escapeHtml(res.error ?? 'The job didn’t start'));
+        return false;
+      }
+      await this.live(actor, res.id);
+      return true;
     }
   }
 
   private async endSession(actor: Actor, s: SessionSummary) {
     this.app.net.send({ t: 'close', id: s.id });
     this.app.dialog.setStatus(null);
-    await this.app.dialog.say(actor.kind === 'mercenary'
-      ? 'It was a pleasure! Back to the Hiring Office I go. 🧑‍🌾'
-      : 'Thanks! Time for a rest on my porch. 🪑');
+    await this.app.dialog.say(actor.kind === 'mercenary' ? '🌾 Job closed · back to the Hiring Office' : '🌾 Job closed', HARNESS);
   }
 
   /** Lets the player type a message inside the bubble. Handles island-only commands. */
@@ -327,7 +354,7 @@ export class Flows {
     const { dialog, net } = this.app;
     const text = await dialog.input({ placeholder, commands: () => this.commandsFor(id) });
     if (!text) return null;
-    if (await this.runCommand(actor, id, text, (m) => dialog.say(m, { md: true }))) return null;
+    if (await this.runCommand(actor, id, text, (m) => dialog.say(m, { md: true, ...HARNESS }))) return null;
     net.send({ t: 'send', id, text });
     if (!/^\/(btw|stop)\b/i.test(text) && !isBang(text)) {
       await this.waitSession(id, (s) => s.status === 'working' || s.status === 'starting' || s.status === 'waiting', 1500);
@@ -387,7 +414,7 @@ export class Flows {
         const s = store.sessions.get(id);
         if (!s || s.status === 'closed') {
           dialog.setStatus(null);
-          await dialog.say(s ? 'That job is all wrapped up! 🌾' : 'Looks like that job is gone.');
+          await dialog.say(s ? '🌾 That job is wrapped up' : 'That job is gone', HARNESS);
           return;
         }
         const key = viewKey(s, asideSeen);
@@ -412,7 +439,7 @@ export class Flows {
           asideSeen = s.aside!.ts;
           dialog.setStatus(s.status === 'working' ? workingStatus(s) : null);
           const q = s.aside!.question;
-          await dialog.show(isBang(q) ? `💻 \`${q}\`\n\n${s.aside!.answer}` : `💭 *About “${q}”…*\n\n${s.aside!.answer}`, { md: true });
+          await dialog.show(s.aside!.answer!, { md: true, tag: isBang(q) ? `💻 <code>${escapeHtml(q)}</code>` : `💭 ${escapeHtml(q)}` });
           await race(dialog.choose([{ label: '👍 Thanks!', value: 'ok' }], { cancel: 'ok' }));
           shownNarr = undefined;
           continue;
@@ -423,7 +450,9 @@ export class Flows {
             const narr = c.lastText && c.lastText !== baseline ? c.lastText : null;
             if (narr !== shownNarr) {
               shownNarr = narr;
-              void dialog.show(narr ?? (c.status === 'starting' ? 'Getting my tools ready… 🧰' : pick(THINKING)), { md: Boolean(narr), keepChoices: true });
+              // Their real words as they come; until then just the dots (the status line says what's going on).
+              if (narr) void dialog.show(narr, { md: true, keepChoices: true });
+              else dialog.thinking({ keepChoices: true });
             }
             dialog.setStatus(workingStatus(c));
           };
@@ -437,14 +466,11 @@ export class Flows {
             { label: '👋 Carry on!', value: 'bye' },
           ], { cancel: 'bye' }));
           if (c === INTERRUPTED) continue;
-          if (c === 'bye') {
-            dialog.setStatus(null);
-            await dialog.say(pick(['Back to it then! 🌾', 'I’ll wave when I’m done! 👋', 'Off to the farm! 🧑‍🌾']));
-            return;
-          }
+          if (c === 'bye') return;
           if (c === 'stop') {
             net.send({ t: 'interrupt', id });
-            await dialog.show('Okay, putting my tools down! ✋', { keepChoices: true });
+            void dialog.show('✋ Interrupting…', HARNESS);
+            shownNarr = undefined;
             await this.waitSession(id, (x) => x.status !== 'working' && x.status !== 'starting', 5000);
             continue;
           }
@@ -466,8 +492,9 @@ export class Flows {
         const sideStatus = (c: SessionSummary) => (c.aside && !c.aside.answer ? (isBang(c.aside.question) ? '💻 Running your command' : '💭 Thinking about your side question') : null);
         dialog.setStatus(sideStatus(s));
         if (fresh || s.turns !== shownTurn) {
-          const text = isErr ? `Oh no… something went wrong. 😣\n\n\`${(s.error ?? 'Unknown trouble').slice(0, 400)}\`` : s.lastText ?? 'All done!';
-          await dialog.show(text, { md: true, type: !instant && s.turns !== shownTurn ? undefined : false });
+          if (isErr) await dialog.show(`⚠️ Something went wrong\n\n\`${(s.error ?? 'Unknown trouble').slice(0, 400)}\``, { md: true, harness: 'error' });
+          else if (s.lastText) await dialog.show(s.lastText, { md: true, type: !instant && s.turns !== shownTurn ? undefined : false });
+          else await dialog.show(s.turns ? '✔ Done, without a text reply' : '💤 Nothing said yet', HARNESS);
           shownTurn = s.turns;
           instant = false;
         }
@@ -481,11 +508,7 @@ export class Flows {
           { label: '👋 See you later', value: 'bye' },
         ], { cancel: 'bye' }));
         if (c === INTERRUPTED) continue;
-        if (c === 'bye') {
-          dialog.setStatus(null);
-          await dialog.say(pick(['I’ll be around if you need me!', 'I’ll stroll around here. 🌼', pick(BYES)]));
-          return;
-        }
+        if (c === 'bye') return;
         if (c === 'end') {
           await this.endSession(actor, s);
           return;
@@ -524,11 +547,11 @@ export class Flows {
     const respond = (decision: 'allow' | 'always' | 'deny', extra: { message?: string; answers?: Record<string, string> } = {}) =>
       net.send({ t: 'respond', id, requestId: p.id, decision, ...extra });
     const settled = () => this.waitSession(id, (x) => x.pending?.id !== p.id, 2000);
-    const who = p.fromAgent ? `\n\n_(asking for my gnome: ${p.fromAgent})_` : '';
+    const gnome = p.fromAgent ? `🧙 for gnome ${escapeHtml(p.fromAgent)}` : undefined;
     dialog.setStatus(s.pendingCount > 1 ? `📬 ${s.pendingCount} things waiting for you` : null);
 
     if (p.kind === 'permission') {
-      await dialog.show(`**${p.title}**${who}`, { md: true, detail: p.detail ? mdElement(p.detail) : undefined });
+      await dialog.show(escapeHtml(permissionLine(p.title)), { ...HARNESS, tag: gnome, detail: p.detail ? mdElement(p.detail) : undefined });
       const c = await race(dialog.choose([
         { label: '✅ Yes', value: 'allow' },
         ...(p.canAlwaysAllow ? [{ label: '✅ Yes, and don’t ask again', value: 'always' }] : []),
@@ -537,10 +560,7 @@ export class Flows {
         { label: '🤔 Let me think about it', value: 'later' },
       ], { cancel: 'later' }));
       if (c === INTERRUPTED) return 'continue';
-      if (c === 'later') {
-        await dialog.say('Okay! I’ll keep waving until you decide. 👋');
-        return 'exit';
-      }
+      if (c === 'later') return 'exit'; // they keep waving until the player decides
       if (c === 'why') {
         const msg = await dialog.input({ placeholder: 'What should they do instead?', send: '🚫 Send' });
         if (msg === null) return 'continue';
@@ -557,17 +577,14 @@ export class Flows {
           const how = await this.openConversation(actor, id, { attached: true, focus: true });
           return how === 'close' ? 'exit' : 'continue';
         }
-        await dialog.show(`${q.question}${who}`, { md: true });
+        await dialog.show(q.question, { md: true, tag: gnome });
         const c = await race(dialog.choose([
           ...q.options.map((o) => ({ label: o.label, value: o.label, hint: o.description })),
           { label: '✏️ Something else…', value: '__other' },
           { label: '🤔 Let me think about it', value: '__later' },
         ], { cancel: '__later' }));
         if (c === INTERRUPTED) return 'continue';
-        if (c === '__later') {
-          await dialog.say('Take your time! I’ll be right here. 👋');
-          return 'exit';
-        }
+        if (c === '__later') return 'exit';
         if (c === '__other') {
           const t = await dialog.input({ placeholder: 'Your answer…', send: '✅ Answer' });
           if (!t) return 'continue';
@@ -579,8 +596,8 @@ export class Flows {
       return 'continue';
     }
 
-    // Plan approval: the plan itself scrolls inside the bubble.
-    await dialog.show(`🗺️ **${p.title}**${who}\n\n${p.detail ?? ''}`, { md: true });
+    // Plan approval: the plan (their real words) scrolls inside the bubble.
+    await dialog.show(p.detail ?? '', { md: true, tag: ['🗺️ Plan ready for review', gnome].filter(Boolean).join(' · ') });
     const c = await race(dialog.choose([
       { label: '✅ Approve', value: 'allow' },
       { label: '✅ Approve + auto-accept edits', value: 'always' },
@@ -588,10 +605,7 @@ export class Flows {
       { label: '🤔 Let me think about it', value: 'later' },
     ], { cancel: 'later' }));
     if (c === INTERRUPTED) return 'continue';
-    if (c === 'later') {
-      await dialog.say('Sure, take a look whenever you like! 🗺️');
-      return 'exit';
-    }
+    if (c === 'later') return 'exit';
     if (c === 'deny') {
       const msg = await dialog.input({ placeholder: 'What should change in the plan?', send: '✏️ Send' });
       if (msg === null) return 'continue';
@@ -740,12 +754,13 @@ export class Flows {
     const s = actor.sessionId ? store.sessions.get(actor.sessionId) : undefined;
     const owner = s ? island.director.actorForSession(s)?.name ?? 'a villager' : 'a villager';
     if (!a) {
-      await dialog.say('Hehe, just passing through!');
+      await dialog.say('🧙 A gnome passing through', HARNESS);
       return;
     }
-    await dialog.say(`Hi hi! I'm a ${escapeHtml(a.subagentType ?? 'helper')} gnome, helping **${escapeHtml(owner)}** with: <i>${escapeHtml(a.description)}</i>`);
+    // Gnomes are real agents (subagents), so the bubble only states the facts.
     const doing = a.lastTool ? codeify(a.lastTool) : 'getting started';
-    await dialog.say(a.mode === 'write' ? `I'm getting my hands dirty: ${doing} 🔨` : `Only reading for now: ${doing} 📖`);
+    await dialog.say(`🧙 <b>${escapeHtml(a.subagentType ?? 'helper')}</b> gnome, helping <b>${escapeHtml(owner)}</b><br><i>${escapeHtml(a.description)}</i><br>` +
+      `${a.mode === 'write' ? '🔨 Writing' : '📖 Reading'}: ${doing}`, HARNESS);
   }
 
   private async receptionist(actor: Actor) {
@@ -941,11 +956,11 @@ export class Flows {
     const free = b.residents.find((r) => !store.live().some((s) => s.characterId === r.id));
     const res = await net.start({ buildingId: b.id, characterId: free?.id, hire: !free, ...p });
     if (res.error || !res.id) {
-      await dialog.say(`Oh no… ${escapeHtml(res.error ?? 'that didn’t work')}`);
+      await this.oops(escapeHtml(res.error ?? 'The job didn’t start'));
       return;
     }
     const who = free?.name ?? store.sessions.get(res.id)?.mercenary?.name ?? 'A farmhand';
-    await dialog.say(`**${escapeHtml(who)}** is on it! Look for them at ${place(b)}. 🌱`);
+    await dialog.say(`🌱 **${escapeHtml(who)}** is on it, at ${place(b)}`, HARNESS);
   }
 
   private pumpkinText(wt: WorktreeInfo, b: Building, busy: boolean) {
@@ -1090,13 +1105,13 @@ export class Flows {
     const b = actor.building;
     if (!v || !b) return;
     const where = v.cwd === b.path ? place(b) : `a worktree of ${place(b)} (\`${v.cwd.split('/').pop()}\`)`;
-    const c = await dialog.ask(`Hi! I’m **${actor.name}**, just visiting. I’m a Claude Code session running in a terminal, in ${where}. I last did something ${timeAgo(v.at)}.` +
-      (v.title ? `\n\nWorking on: *${escapeHtml(v.title)}*` : ''), [
+    const c = await dialog.ask(`💻 Visiting from a terminal: a Claude Code session in ${where}, last active ${timeAgo(v.at)}` +
+      (v.title ? `\n\n📝 *${escapeHtml(v.title)}*` : ''), [
       { label: '🏝️ Bring this conversation onto the island', value: 'bring' },
       { label: '📮 Open a mailbox here', value: 'mail' },
       { label: '🛑 Send them home', value: 'stop', hint: 'end their Claude Code process' },
-      { label: '👋 Carry on!', value: 'bye' },
-    ], { cancel: 'bye', md: true });
+      { label: '👋 Never mind', value: 'bye' },
+    ], { cancel: 'bye', md: true, ...HARNESS });
     if (c === 'mail') {
       this.app.mailboxes.open(b, v.cwd);
       return;
@@ -1105,7 +1120,7 @@ export class Flows {
       const sure = await dialog.ask('⚠️ This ends their Claude Code process in the terminal, even mid-turn. The conversation stays on disk and can be resumed later.', [
         { label: '🛑 Yes, send them home', value: 'yes' },
         { label: '🤔 Never mind', value: 'no' },
-      ], { cancel: 'no' });
+      ], { cancel: 'no', ...HARNESS });
       if (sure !== 'yes') return;
       let error: string | undefined;
       try {
@@ -1113,17 +1128,15 @@ export class Flows {
       } catch (err) {
         error = (err as Error).message;
       }
-      await dialog.say(error ? `😅 ${escapeHtml(error)}` : '🎒 Off they go. Their conversation is still in the notebook if you ever want to pick it up.');
+      if (error) await this.oops(escapeHtml(error));
+      else await dialog.say('🎒 Off they go. Their conversation is still in the notebook if you ever want to pick it up.', HARNESS);
       return;
     }
-    if (c !== 'bring') {
-      await dialog.say('Toodle-oo! 🎒');
-      return;
-    }
-    const sure = await dialog.ask('⚠️ Close me in the terminal first! Otherwise two copies of me will write to the same conversation.', [
+    if (c !== 'bring') return;
+    const sure = await dialog.ask('⚠️ Close it in the terminal first! Otherwise two copies of the session will write to the same conversation.', [
       { label: '✅ It’s closed, bring it over', value: 'yes' },
       { label: '🤔 Never mind', value: 'no' },
-    ], { cancel: 'no' });
+    ], { cancel: 'no', ...HARNESS });
     if (sure !== 'yes') return;
     const inWorktree = v.cwd !== b.path;
     const entries = await net.historyLoad(b.id, v.sessionId, inWorktree ? v.cwd : undefined);
