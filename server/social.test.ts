@@ -5,7 +5,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
 import { TOWN_DEFAULTS, type ConvoInfo, type SessionSummary } from '../shared/protocol.ts';
-import { ENERGY_REFILL_MS, chattyWindow, energyAt, tankFor, wakeDelayMs } from '../shared/social.ts';
+import {
+  ENERGY_REFILL_MS, TIES_MAX, TIE_COOL_MS, affinityAt, chattyWindow, energyAt, nextTie, partnerWeight, pruneTies, rippleChance, tankFor, wakeDelayMs,
+  type Tie,
+} from '../shared/social.ts';
 import type { Convos } from './convos.ts';
 import type { SessionManager } from './sessions.ts';
 import { Social, Wakeups, pickWeighted } from './social.ts';
@@ -49,12 +52,12 @@ function town(stats: (Partial<Record<string, number>> | undefined)[] = [], budge
 
 /** Convos and sessions stand-ins that record what the town clock asked for. */
 function clock(social: Social, budget: TownBudget, rolls: number[], opts: { convos?: ConvoInfo[]; busy?: string[]; open?: string[] } = {}) {
-  const begun: { from: string; to: string; origin?: string; opener?: string }[] = [];
+  const begun: { from: string; to: string; origin?: string; opener?: string; topic?: string; gen?: number }[] = [];
   const convos = {
     list: () => opts.convos ?? [],
     full: () => (opts.convos?.length ?? 0) >= 2,
     whyBusy: (id: string) => (opts.busy?.includes(id) ? 'is busy with a job' : undefined),
-    begin: async (from: string, to: string, o: { origin?: string; opener?: string }) => {
+    begin: async (from: string, to: string, o: { origin?: string; opener?: string; topic?: string; gen?: number }) => {
       begun.push({ from, to, ...o });
       return 'convo:x';
     },
@@ -65,6 +68,7 @@ function clock(social: Social, budget: TownBudget, rolls: number[], opts: { conv
   let i = 0;
   const toasts: string[] = [];
   const w = new Wakeups(social, convos, budget, sessions, () => true, () => rolls[i++ % rolls.length]);
+  w.rippleDelayMs = 0;
   w.onToast = (t) => toasts.push(t);
   return { w, begun, toasts };
 }
@@ -207,4 +211,118 @@ test('a wakeup respects the gates: unknown usage, budget, a chat going, cooling 
     const { w } = clock(social, budget, [0, 0.1], { open: [ids[0]] });
     assert.equal((await w.nudge()).text, 'Ann stayed in, focused on work.');
   }
+});
+
+// ── Stage 3b: relationships and ripples ─────────────────────────────────
+
+test('ties: every chat adds a point (warmer two, cooler none), facts newest first, a week apart cools one', () => {
+  const now = Date.parse('2026-12-14T12:00:00Z');
+  let tie = nextTie(undefined, { name: 'Bo', felt: 'warmer', fact: 'loves trains' }, now);
+  assert.deepEqual(tie, { name: 'Bo', affinity: 2, talks: 1, last: new Date(now).toISOString(), facts: ['loves trains'] });
+  tie = nextTie(tie, { name: 'Bo', fact: 'naps at noon' }, now);
+  tie = nextTie(tie, { name: 'Bo', felt: 'cooler', fact: 'hums a lot' }, now);
+  assert.equal(tie.affinity, 3);
+  assert.equal(tie.talks, 3);
+  assert.deepEqual(tie.facts, ['hums a lot', 'naps at noon']);
+  assert.equal(affinityAt(tie, now + TIE_COOL_MS), 2);
+  assert.equal(affinityAt(tie, now + 10 * TIE_COOL_MS), 0);
+  assert.equal(affinityAt(undefined, now), 0);
+  // At most 10, at most TIES_MAX ties, the faintest dropped and faded ones gone.
+  assert.equal(nextTie({ ...tie, affinity: 9.5 }, { name: 'Bo', felt: 'warmer' }, now).affinity, 10);
+  const many: Record<string, Tie> = {};
+  for (let k = 0; k < TIES_MAX + 3; k++) many[`v${k}`] = { name: `V${k}`, affinity: k / 2, talks: 1, last: new Date(now).toISOString(), facts: [] };
+  const kept = pruneTies(many, now);
+  assert.equal(Object.keys(kept).length, TIES_MAX);
+  assert.ok(!('v0' in kept) && !('v1' in kept) && 'v17' in kept);
+  assert.equal(Object.keys(kept)[0], 'v17');
+  assert.equal(partnerWeight(0), 1);
+  assert.equal(partnerWeight(10), 3);
+});
+
+test('ripples: the most curious go 100% → 50% → 25%, the least 20% → 10% → 5%, and it stops after three', () => {
+  assert.deepEqual([0, 1, 2, 3].map((g) => rippleChance(5, g)), [1, 0.5, 0.25, 0]);
+  assert.deepEqual([0, 1, 2].map((g) => Math.round(rippleChance(1, g) * 100)), [20, 10, 5]);
+});
+
+test('relationships.json: a chat writes both sides, they read back, friends come strongest first', () => {
+  const s = { sociable: 3, chatty: 3, curious: 3, focused: 3 };
+  const { social, souls } = town([s, s, s]);
+  social.recordChat(ids[0], [{ id: ids[1], name: 'Bo', felt: 'warmer', fact: 'grows radishes' }, { id: ids[2], name: 'Cy' }]);
+  social.recordChat(ids[0], [{ id: ids[1], name: 'Bo' }]);
+  const ties = social.tiesOf(ids[0]);
+  assert.equal(ties[ids[1]].affinity, 3);
+  assert.deepEqual(ties[ids[1]].facts, ['grows radishes']);
+  assert.equal(ties[ids[2]].affinity, 1);
+  assert.deepEqual(social.friends(ids[0]).map((f) => f.name), ['Bo', 'Cy']);
+  assert.ok(Math.abs(social.affinity(ids[0], ids[1]) - 3) < 0.01);
+  assert.equal(social.affinity(ids[1], ids[0]), 0); // each side keeps their own
+  const file = JSON.parse(fs.readFileSync(path.join(souls.dirFor(ids[0], false)!, 'relationships.json'), 'utf8'));
+  assert.equal(file[ids[1]].name, 'Bo');
+  assert.deepEqual(social.state(true).villagers[ids[0]].friends?.map((f) => f.id), [ids[1], ids[2]]);
+  // No soul folder, no ties (and none gets created).
+  social.recordChat('farm#9', [{ id: ids[0], name: 'Ann' }]);
+  assert.ok(!fs.existsSync(souls.dirFor('farm#9', false)!));
+});
+
+test('friends visit friends: affinity weighs who a wakeup goes to see', async () => {
+  const s = { sociable: 3, chatty: 3, curious: 3, focused: 3 };
+  const strangers = town([s, s, s]);
+  const a = clock(strangers.social, strangers.budget, [0, 0.3, 0.9]);
+  await a.w.nudge();
+  assert.equal(a.begun[0].to, ids[1]); // equal weights: 0.3 lands on Bo
+
+  const friends = town([s, s, s]);
+  friends.social.recordChat(ids[0], [{ id: ids[2], name: 'Cy', felt: 'warmer' }]);
+  for (let k = 0; k < 4; k++) friends.social.recordChat(ids[0], [{ id: ids[2], name: 'Cy', felt: 'warmer' }]);
+  const b = clock(friends.social, friends.budget, [0, 0.3, 0.9]);
+  await b.w.nudge();
+  assert.equal(b.begun[0].to, ids[2]); // Cy (affinity 10) weighs 3×: 0.3 now lands on them
+});
+
+const ended = (villagers: string[], tellers: { id: string; news: string }[], gen?: number) => ({
+  info: { id: 'convo:old', kind: 'social', origin: 'wakeup', ...(gen ? { gen } : {}), buildingId: 'b1', villagers, gone: [], player: false, playerTyping: false, status: 'ended', lines: 6, maxLines: 8, startedAt: 0, updatedAt: 0, costUsd: 0 } as ConvoInfo,
+  tellers,
+});
+const settle = () => new Promise((r) => setTimeout(r, 20));
+
+test('a ripple: the teller takes their news to someone who wasn’t there, and it borrows the next wakeup', async () => {
+  const curious = { sociable: 3, chatty: 3, curious: 5, focused: 3 };
+  const { social, budget } = town([curious, curious, curious]);
+  const { w, begun, toasts } = clock(social, budget, [0.99, 0, 0]);
+  w.start();
+  w.stop();
+  const before = w.nextAt;
+  await settle();
+  w.ripple(ended([ids[0], ids[1]], [{ id: ids[1], news: 'Ann is learning the banjo.' }]));
+  await settle();
+  assert.equal(begun.length, 1);
+  assert.deepEqual(begun[0], { from: ids[1], to: ids[2], origin: 'ripple', topic: 'Ann is learning the banjo.', gen: 1 });
+  assert.match(toasts[0], /Bo hurried over to Cy's with some news/);
+  assert.notEqual(w.nextAt, before); // the clock started its countdown again
+  assert.match(social.last!.text, /Bo → Cy \(news\)/);
+});
+
+test('no ripple: switched off, nothing to tell, the dice say no, the third generation, or nobody left to tell', async () => {
+  const s = (curious: number) => ({ sociable: 3, chatty: 3, curious, focused: 3 });
+  const news = [{ id: ids[0], news: 'Bo found a four-leaf clover.' }];
+
+  const off = town([s(5), s(5), s(5)], { settings: () => ({ ...TOWN_DEFAULTS, wakeups: false }) } as never);
+  const c1 = clock(off.social, off.budget, [0]);
+  c1.w.ripple(ended([ids[0], ids[1]], news));
+
+  const on = town([s(1), s(5), s(5)]);
+  const c2 = clock(on.social, on.budget, [0.5, 0, 0]);
+  c2.w.ripple(ended([ids[0], ids[1]], [])); // nobody had news
+  c2.w.ripple(ended([ids[0], ids[1]], news)); // Ann (curious 1): 20%, rolled 0.5
+  c2.w.ripple(ended([ids[0], ids[1]], [{ id: ids[1], news: 'x' }], 3)); // generation 3: the chain stops
+  await settle();
+  assert.equal(c1.begun.length + c2.begun.length, 0);
+
+  // Everyone else was in the chat: a roll that hits still finds nobody to tell.
+  const full = town([s(5), s(5), s(5)]);
+  const c3 = clock(full.social, full.budget, [0, 0, 0]);
+  c3.w.ripple(ended([ids[0], ids[1], ids[2]], news));
+  await settle();
+  assert.equal(c3.begun.length, 0);
+  assert.match(full.social.last!.text, /nobody was free to hear it/);
 });

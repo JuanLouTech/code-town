@@ -180,6 +180,16 @@ If a job of yours rewrites the souls (say, a nightly pass that distils journals 
 `.dreaming` file in the souls folder (everyone) or in one villager's folder while it runs: those villagers go back to
 their porch and doze with a 🌙 bubble, so you know not to disturb them. Markers older than two hours are ignored.
 
+When villagers chat with each other, the town adds a few files of its own:
+
+- `stats.json`: how sociable, chatty, curious and focused they are (1 to 5), read once from their soul. Edit it freely.
+- `relationships.json`: what they think of each neighbour they've chatted with (affinity, how often, two small
+  facts). The town updates it after every chat and lets friendships cool off with time, so leave it to the town.
+- Journal lines tagged `[social]`: one per chat. Work sessions never see them, and neither do relationships: chats
+  are small talk between villagers who may live in different projects, so nothing from them should reach a work
+  session. If a job of yours distils journals into `MEMORY.md`, keep `[social]` lines out of it (and out of
+  `SOUL.md`), and leave the newest few in the journal: they're the villager's recent social memory.
+
 The soul, the memory and the last 20 journal lines go into the villager's system prompt (capped at a few KB), and
 they may read and write their own folder without asking. Hired helpers are just passing through and get none. Nothing
 here is committed: it all lives under `.data/` or wherever you point it.

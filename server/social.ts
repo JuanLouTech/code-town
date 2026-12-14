@@ -1,11 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { query } from '@anthropic-ai/claude-agent-sdk';
-import type { Building, Resident, SessionSummary } from '../shared/protocol.ts';
+import type { Building, ConvoInfo, Resident, SessionSummary } from '../shared/protocol.ts';
 import {
   DEFAULT_STATS, ENERGY_LOW, STAT_KEYS, WAKE_START_SHARE, WAKE_VISIT_SHARE,
-  clampStat, declineChance, energyAt, freshChance, tankFor, wakeDelayMs,
-  type EnergyMark, type SocialStats, type TownSocial, type VillagerSocial,
+  affinityAt, clampStat, declineChance, energyAt, freshChance, nextTie, partnerWeight, pruneTies, rippleChance, tankFor, wakeDelayMs,
+  type EnergyMark, type Felt, type Friend, type SocialStats, type Tie, type TownSocial, type VillagerSocial,
 } from '../shared/social.ts';
 import type { Convos } from './convos.ts';
 import type { SessionManager } from './sessions.ts';
@@ -63,6 +63,19 @@ export function pickWeighted<T>(items: { item: T; w: number }[], r: number): T |
 
 const pairKey = (a: string, b: string) => [a, b].sort().join('|');
 
+/** A chat the town started on its own (a wakeup or a ripple), as opposed to one the player asked for. */
+export const isAuto = (c: Pick<ConvoInfo, 'origin'>) => c.origin === 'wakeup' || c.origin === 'ripple';
+
+/** A chat that ended with everyone saying goodbye, and who'd like to pass something on from it. */
+export interface ChatEnded {
+  info: ConvoInfo;
+  /** Villagers with news to share (their `pass_on`), in speaking order. */
+  tellers: { id: string; news: string }[];
+}
+
+/** Ripples start this long after the chat that set them off (a moment to say bye and turn around). */
+const RIPPLE_DELAY_MS = 6_000;
+
 /**
  * Villagers' social side: stats (`stats.json` next to SOUL.md, rolled once from the soul) and
  * social energy (talking drains it, time refills it). Plain numbers the harness acts on.
@@ -75,6 +88,7 @@ export class Social {
   private cache = new Map<string, { mtime: number; data?: StatsFile }>();
   private rolling = new Map<string, Promise<void>>();
   private rollFailed = new Map<string, number>();
+  private tieCache = new Map<string, { mtime: number; data: Record<string, Tie> }>();
   onChange?: () => void;
 
   constructor(
@@ -263,6 +277,75 @@ export class Social {
     return left;
   }
 
+  // ── Relationships ─────────────────────────────────────────────────────
+
+  /** What a villager thinks of everyone they've chatted with (`relationships.json`; faded ties dropped). */
+  tiesOf(id: string, now = Date.now()): Record<string, Tie> {
+    const d = this.souls.dirFor(id, false);
+    if (!d) return {};
+    const f = path.join(d, 'relationships.json');
+    let mtime: number;
+    try {
+      mtime = fs.statSync(f).mtimeMs;
+    } catch {
+      this.tieCache.delete(id);
+      return {};
+    }
+    let data = this.tieCache.get(id)?.mtime === mtime ? this.tieCache.get(id)!.data : undefined;
+    if (!data) {
+      data = {};
+      try {
+        const raw = JSON.parse(fs.readFileSync(f, 'utf8')) as Record<string, Partial<Tie>>;
+        for (const [k, v] of Object.entries(raw && typeof raw === 'object' ? raw : {})) {
+          if (!v || typeof v.affinity !== 'number' || typeof v.last !== 'string') continue;
+          data[k] = {
+            name: typeof v.name === 'string' ? v.name : k,
+            affinity: v.affinity,
+            talks: typeof v.talks === 'number' ? v.talks : 1,
+            last: v.last,
+            facts: Array.isArray(v.facts) ? v.facts.filter((x): x is string => typeof x === 'string').slice(0, 2) : [],
+          };
+        }
+      } catch {
+        // half-written or hand-broken: no ties until it's fixed
+      }
+      this.tieCache.set(id, { mtime, data });
+    }
+    return pruneTies(data, now);
+  }
+
+  /** How much `a` likes `b` right now (0 = strangers). */
+  affinity(a: string, b: string, now = Date.now()): number {
+    return affinityAt(this.tiesOf(a, now)[b], now);
+  }
+
+  /** After a chat: the villager's ties to everyone else in it move (only villagers with a soul folder keep them). */
+  recordChat(id: string, others: { id: string; name: string; felt?: Felt; fact?: string }[]) {
+    const d = this.souls.dirFor(id, false);
+    if (!d || !others.length || !fs.existsSync(d)) return;
+    const now = Date.now();
+    const ties = { ...this.tiesOf(id, now) };
+    for (const o of others) if (o.id !== id) ties[o.id] = nextTie(ties[o.id], o, now);
+    const f = path.join(d, 'relationships.json');
+    const out = pruneTies(ties, now);
+    try {
+      fs.writeFileSync(`${f}.tmp`, JSON.stringify(out, null, 2) + '\n');
+      fs.renameSync(`${f}.tmp`, f);
+      // Cache what we wrote: two writes within the same millisecond share an mtime.
+      this.tieCache.set(id, { mtime: fs.statSync(f).mtimeMs, data: out });
+    } catch (err) {
+      console.warn(`🏘️  Couldn't save ${id}'s relationships: ${(err as Error).message}`);
+    }
+    this.changed();
+  }
+
+  /** Their closest ties, strongest first. */
+  friends(id: string, n = 3, now = Date.now()): Friend[] {
+    return Object.entries(this.tiesOf(id, now))
+      .map(([fid, t]) => ({ id: fid, name: t.name, affinity: Math.round(affinityAt(t, now) * 10) / 10 }))
+      .slice(0, n);
+  }
+
   // ── The town clock's memory ───────────────────────────────────────────
 
   pairCooling(a: string, b: string, now = Date.now()): boolean {
@@ -290,7 +373,8 @@ export class Social {
       const tank = tankFor(stats ?? DEFAULT_STATS);
       // No mark = full; `at: 0` keeps it stable (the client works out the refill itself).
       const mark = this.energy[r.id] ?? { value: tank, at: 0 };
-      villagers[r.id] = { value: mark.value, at: mark.at, tank, ...(stats ? { stats, why: f?.why } : {}) };
+      const friends = this.friends(r.id);
+      villagers[r.id] = { value: mark.value, at: mark.at, tank, ...(stats ? { stats, why: f?.why } : {}), ...(friends.length ? { friends } : {}) };
     }
     return { wakeups, nextAt: wakeups ? nextAt : undefined, last: this.last, villagers };
   }
@@ -406,7 +490,7 @@ export class Wakeups {
 
   private async attempt(): Promise<{ started: boolean; text: string; toast?: string; retry?: boolean }> {
     const skip = (text: string, retry = true) => ({ started: false, text, retry });
-    if (this.convos.list().some((c) => c.origin === 'wakeup' && c.status !== 'ended')) return skip('Skipped: a wandering chat is still going.');
+    if (this.convos.list().some((c) => isAuto(c) && c.status !== 'ended')) return skip('Skipped: a wandering chat is still going.');
     if (this.convos.full()) return skip('Skipped: two chats are already going.');
     const verdict = await this.budget.check();
     if (verdict.blocked) return skip(`Skipped: ${verdict.blocked}`);
@@ -421,9 +505,10 @@ export class Wakeups {
     if (!a) return skip(free.length ? 'Nobody felt like a chat.' : 'Nobody with a soul is free to wander.', false);
     if (this.focusedAway(a.id)) return skip(`${a.name} stayed in, focused on work.`, false);
 
+    // Friends visit friends (strangers still get picked now and then).
     const b = pickWeighted(free
       .filter(({ r }) => r.id !== a.id && this.social.share(r.id, now) >= WAKE_VISIT_SHARE && !this.social.pairCooling(a.id, r.id, now))
-      .map((x) => ({ item: x.r, w: weight(x.r.id) })), this.rand());
+      .map((x) => ({ item: x.r, w: weight(x.r.id) * partnerWeight(this.social.affinity(a.id, x.r.id, now)) })), this.rand());
     if (!b) return skip(`${a.name} looked around, but nobody was free to visit.`, false);
     if (this.focusedAway(b.id)) return skip(`${b.name} was too focused on work to chat with ${a.name}.`, false);
 
@@ -435,6 +520,68 @@ export class Wakeups {
     }
     this.social.pairChatted(a.id, b.id);
     return { started: true, text: `${a.name} → ${b.name}`, toast: `${a.name} wandered over to ${b.name}'s for a chat.` };
+  }
+
+  /**
+   * Gossip: a chat that ended well may send someone off to tell a neighbour about it. One roll per
+   * chat (the most curious teller's chance, halving each generation), the same gates as a wakeup,
+   * and it borrows the next wakeup: the clock starts its countdown again, so the town doesn't get
+   * chattier, gossip just takes the place of a random visit.
+   */
+  ripple(ended: ChatEnded) {
+    if (!this.budget.settings().wakeups || !ended.tellers.length) return;
+    const gen = ended.info.gen ?? 0;
+    const tellers = ended.tellers.filter((t) => this.social.hasSoul(t.id));
+    const curious = Math.max(0, ...tellers.map((t) => this.social.statsOf(t.id).curious));
+    const chance = rippleChance(curious, gen);
+    if (!tellers.length || !(this.rand() < chance)) return;
+    const timer = setTimeout(() => void this.spread(ended, tellers, gen + 1), this.rippleDelayMs);
+    timer.unref?.();
+  }
+
+  /** Swappable in tests. */
+  rippleDelayMs = RIPPLE_DELAY_MS;
+
+  private async spread(ended: ChatEnded, tellers: ChatEnded['tellers'], gen: number) {
+    if (this.running || !this.budget.settings().wakeups || !this.isOpen()) return;
+    this.running = true;
+    try {
+      const out = await this.tryRipple(ended, tellers, gen);
+      if (!out) return;
+      this.social.note(out.text);
+      if (out.started) {
+        this.onToast?.(`💬 ${out.toast}`);
+        this.schedule(); // borrows the next wakeup
+      }
+    } finally {
+      this.running = false;
+    }
+  }
+
+  private async tryRipple(ended: ChatEnded, tellers: ChatEnded['tellers'], gen: number): Promise<{ started: boolean; text: string; toast?: string } | undefined> {
+    if (this.convos.list().some((c) => isAuto(c) && c.status !== 'ended') || this.convos.full()) return undefined;
+    const verdict = await this.budget.check();
+    if (verdict.blocked || !this.budget.known()) return undefined;
+    const now = Date.now();
+    const were = new Set([...ended.info.villagers, ...ended.info.gone]);
+    // Whoever's most curious is likeliest to go; they need the energy for another chat.
+    const able = tellers.filter((t) => !this.convos.whyBusy(t.id) && this.social.share(t.id, now) >= WAKE_VISIT_SHARE);
+    const teller = pickWeighted(able.map((t) => ({ item: t, w: this.social.statsOf(t.id).curious })), this.rand());
+    if (!teller) return undefined;
+    const name = this.social.residents().find((x) => x.r.id === teller.id)?.r.name ?? 'Someone';
+    const b = pickWeighted(this.social.residents()
+      .filter(({ r }) => !were.has(r.id) && this.social.hasSoul(r.id) && !this.convos.whyBusy(r.id)
+        && this.social.share(r.id, now) >= WAKE_VISIT_SHARE && !this.social.pairCooling(teller.id, r.id, now))
+      .map(({ r }) => ({ item: r, w: this.social.statsOf(r.id).sociable * this.social.share(r.id, now) * partnerWeight(this.social.affinity(teller.id, r.id, now)) })), this.rand());
+    if (!b) return { started: false, text: `${name} had news, but nobody was free to hear it.` };
+    if (this.focusedAway(b.id)) return { started: false, text: `${b.name} was too focused on work to hear ${name}'s news.` };
+    try {
+      await this.convos.begin(teller.id, b.id, { origin: 'ripple', topic: teller.news, gen });
+    } catch {
+      return undefined;
+    }
+    this.social.pairChatted(teller.id, b.id);
+    return { started: true, text: `${name} → ${b.name} (news)`, toast: `${name} hurried over to ${b.name}'s with some news.` };
   }
 
   /** A villager with an open job may say "not now" (busy ones are never picked at all). */

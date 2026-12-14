@@ -231,6 +231,7 @@ town.onChange = (state) => broadcast({ t: 'town', town: state });
 convos.on('convo', (convo) => broadcast({ t: 'convo', convo }));
 convos.on('removed', (id) => broadcast({ t: 'convoRemoved', id }));
 convos.on('entries', (id, entries) => broadcast({ t: 'entries', id, entries }));
+convos.on('ended', (e) => wakeups.ripple(e)); // gossip: news may travel on to another neighbour
 sessions.on('rateLimit', (info) => town.noteRateLimit(info));
 convos.start();
 wakeups.start();

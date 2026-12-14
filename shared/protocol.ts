@@ -222,8 +222,13 @@ export type ConvoStatus =
 export interface ConvoInfo {
   id: string;              // `convo:<uuid>`
   kind: 'social';
-  /** Who started it: the player ("Go chat with…") or the town clock (a wakeup). Missing = the player. */
-  origin?: 'player' | 'wakeup';
+  /**
+   * Who started it: the player ("Go chat with…"), the town clock (a wakeup) or another chat (a
+   * ripple: someone went to tell a neighbour about it). Missing = the player.
+   */
+  origin?: 'player' | 'wakeup' | 'ripple';
+  /** Ripple generation: 1 for news from a chat, 2 for news of news… Missing = 0. */
+  gen?: number;
   topic?: string;
   /** Where they meet: in front of this building (the invitee's house). */
   buildingId: string;

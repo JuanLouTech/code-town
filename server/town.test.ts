@@ -119,4 +119,8 @@ test('social journal lines stay out of work sessions and are all a chat sees', (
   const work = souls.prompt(d, 'Pip', look, { name: 'garden' } as never);
   assert.ok(work.includes('Fixed the scheduler test.'));
   assert.ok(!work.includes('about rain'));
+  // Relationships are social-only too: nothing a chat noticed reaches a work session.
+  fs.writeFileSync(path.join(d, 'relationships.json'), JSON.stringify({ 'farm#1': { name: 'Mochi', affinity: 3, talks: 2, last: new Date().toISOString(), facts: ['hums while baking'] } }));
+  const again = souls.prompt(d, 'Pip', look, { name: 'garden' } as never);
+  assert.ok(!again.includes('hums while baking') && !again.includes('Mochi'));
 });

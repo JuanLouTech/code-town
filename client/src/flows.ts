@@ -214,9 +214,15 @@ export class Flows {
     const stats = v.stats
       ? STAT_KEYS.map((k) => `${k[0].toUpperCase()}${k.slice(1)} ${v.stats![k]}`).join(' · ')
       : 'Stats not rolled yet';
+    // Closest friends, a heart for every two points of affinity (1–5).
+    const friends = v.friends?.length
+      ? h('div', { class: 'social-friends', title: 'Friendships grow with every chat and cool off after a week or so without one' },
+        `🤝 ${v.friends.map((f) => `${f.name} ${'♥'.repeat(Math.max(1, Math.ceil(f.affinity / 2)))}`).join(' · ')}`)
+      : undefined;
     return h('div', { class: 'social-block' },
       h('div', { class: 'social-energy' }, `⚡ Energy ${now}/${v.tank}`, bar),
-      h('div', { class: 'social-stats', title: v.why ?? '' }, stats));
+      h('div', { class: 'social-stats', title: v.why ?? '' }, stats),
+      ...(friends ? [friends] : []));
   }
 
   private mailbox(actor: Actor, sessionId?: string, run?: string) {
