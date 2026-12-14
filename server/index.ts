@@ -3,7 +3,8 @@ import http from 'node:http';
 import path from 'node:path';
 import { execFile, execFileSync } from 'node:child_process';
 import { WebSocket, WebSocketServer } from 'ws';
-import type { ClientMsg, ServerMsg } from '../shared/protocol.ts';
+import { TOWN_SETTINGS_KEY, type ClientMsg, type ServerMsg } from '../shared/protocol.ts';
+import { Convos } from './convos.ts';
 import { SCHEDULE_SWITCH_KEY } from '../shared/tasks.ts';
 import { PlayerStore } from './player.ts';
 import { Scheduler } from './scheduler.ts';
@@ -12,6 +13,7 @@ import { TrackStore } from './tracks.ts';
 import { SessionManager } from './sessions.ts';
 import { Souls } from './souls.ts';
 import { Terminals } from './terminals.ts';
+import { TownBudget } from './town.ts';
 import { stopVisitor } from './visitors.ts';
 import { World } from './world.ts';
 import { Worktrees } from './worktrees.ts';
@@ -215,6 +217,18 @@ scheduler.onRuns = (runs) => broadcast({ t: 'runs', runs });
 scheduler.onToast = (text) => broadcast({ t: 'toast', level: 'info', text });
 scheduler.start();
 
+// Villagers chatting with each other. They only talk while the island is open in a browser (everything is visible).
+const town = new TownBudget(path.join(DATA_DIR, 'convos'), player, path.join(DATA_DIR, 'convos', 'room'), CLAUDE_BIN);
+const convos = new Convos(world, sessions, souls, town, DATA_DIR, CLAUDE_BIN, () => wss.clients.size > 0);
+town.onChange = (state) => broadcast({ t: 'town', town: state });
+convos.on('convo', (convo) => broadcast({ t: 'convo', convo }));
+convos.on('removed', (id) => broadcast({ t: 'convoRemoved', id }));
+convos.on('entries', (id, entries) => broadcast({ t: 'entries', id, entries }));
+sessions.on('rateLimit', (info) => town.noteRateLimit(info));
+convos.start();
+// Windows roll over and spend ages out of the 5-hour tally even when nothing happens.
+setInterval(() => town.changed(), 60_000).unref();
+
 function broadcastTracks() {
   broadcast({ t: 'tracks', tracks: tracks.list() });
 }
@@ -226,6 +240,7 @@ function broadcast(msg: ServerMsg) {
 
 sessions.on('session', (session) => {
   broadcast({ t: 'session', session });
+  convos.onSession(session); // work wins: a villager called to a job leaves their chat
   if (session.claudeSessionId) worktrees.own(session.claudeSessionId);
   // A job that ends may have left a worktree behind (or committed to one).
   if (session.status === 'closed' || session.status === 'done') void worktrees.refresh();
@@ -276,8 +291,36 @@ async function route(ws: WebSocket, msg: ClientMsg) {
       await sessions.setMode(msg.id, msg.mode);
       break;
     case 'transcript':
-      send(ws, { t: 'entries', id: msg.id, entries: sessions.transcript(msg.id), reset: true });
+      send(ws, { t: 'entries', id: msg.id, entries: convos.transcript(msg.id) ?? sessions.transcript(msg.id), reset: true });
       break;
+    case 'convo.start':
+      try {
+        const id = await convos.begin(String(msg.from), String(msg.to), typeof msg.topic === 'string' ? msg.topic : undefined);
+        send(ws, { t: 'convo.started', reqId: msg.reqId, id });
+      } catch (err) {
+        send(ws, { t: 'convo.started', reqId: msg.reqId, error: (err as Error).message });
+      }
+      break;
+    case 'convo.join':
+      convos.join(msg.id);
+      break;
+    case 'convo.say':
+      convos.say(msg.id, String(msg.text ?? ''));
+      break;
+    case 'convo.typing':
+      convos.typing(msg.id, Boolean(msg.typing));
+      break;
+    case 'convo.leave':
+      convos.leavePlayer(msg.id);
+      break;
+    case 'convo.end':
+      convos.endByPlayer(msg.id);
+      break;
+    case 'town.home': {
+      const n = convos.home();
+      broadcast({ t: 'toast', level: 'info', text: n ? '🏠 Everyone home: the chats are over.' : 'Nobody was chatting.' });
+      break;
+    }
     case 'history':
       send(ws, {
         t: 'history', buildingId: msg.buildingId, cwd: msg.cwd,
@@ -407,6 +450,7 @@ async function route(ws: WebSocket, msg: ClientMsg) {
     case 'save': {
       player.set(msg.key, msg.value);
       if (msg.key === SCHEDULE_SWITCH_KEY) scheduler.poke();
+      if (msg.key === TOWN_SETTINGS_KEY) town.changed();
       // Other open tabs follow along, so none of them overwrites this with an older copy.
       const data = JSON.stringify({ t: 'player', key: msg.key, value: msg.value } satisfies ServerMsg);
       for (const other of wss.clients) if (other !== ws && other.readyState === WebSocket.OPEN) other.send(data);
@@ -418,7 +462,8 @@ async function route(ws: WebSocket, msg: ClientMsg) {
 wss.on('connection', (ws) => {
   clearTimeout(leaveTimer);
   send(ws, { t: 'hello', world: world.state, sessions: sessions.list(), claudeVersion, commands: sessions.allCommands(), player: player.all(),
-    tracks: tracks.list(), worktrees: worktrees.worktrees, visitors: worktrees.visitors, terms: terminals.list(), souls: soulsNow, boards: tasks.all(), runs: scheduler.runs() });
+    tracks: tracks.list(), worktrees: worktrees.worktrees, visitors: worktrees.visitors, terms: terminals.list(), souls: soulsNow, boards: tasks.all(), runs: scheduler.runs(),
+    convos: convos.list(), town: town.state() });
   scheduler.poke(); // runs missed while the island was closed go now
   // Mailbox shells keep running when the page goes away; a reload re-attaches them.
   ws.on('close', () => terminals.detachFor(ws));
@@ -455,6 +500,7 @@ async function shutdown() {
   worktrees.stop();
   tasks.stop();
   scheduler.stop();
+  convos.stop();
   player.flush();
   const deadline = Date.now() + 4000;
   while (sessions.liveCount() > 0 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 100));

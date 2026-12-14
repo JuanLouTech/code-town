@@ -1,7 +1,7 @@
 import './migrate.ts';
 import * as THREE from 'three';
 import './styles.css';
-import type { SessionSummary, WorldState } from '../../shared/protocol.ts';
+import { TOWN_SETTINGS_KEY, type SessionSummary, type WorldState } from '../../shared/protocol.ts';
 import { Flows, type App } from './flows.ts';
 import { FunFair, type FairSpot } from './funfair.ts';
 import { Garage } from './garage.ts';
@@ -16,7 +16,10 @@ import { Tracks, type TrackSave } from './tracks.ts';
 import { applySettings, loadSettings, openSettings } from './settings.ts';
 import { Voice } from './ui/audio.ts';
 import { Dialog } from './ui/dialog.ts';
+import { Bubbles } from './ui/bubbles.ts';
+import { Convos } from './ui/convo.ts';
 import { Hud, statusOf } from './ui/hud.ts';
+import { TownMeter } from './ui/town.ts';
 import { scrollKey } from './ui/keys.ts';
 import { IslandMap } from './ui/map.ts';
 import { Panel, h } from './ui/panel.ts';
@@ -33,6 +36,7 @@ const saves = new Saves(net);
 const island = new Island(document.getElementById('game')!);
 island.director.souls = () => store.souls;
 island.director.runs = () => store.runs;
+island.director.convos = () => [...store.convos.values()];
 const settings = loadSettings();
 applySettings(settings, island);
 const voice = new Voice();
@@ -54,7 +58,10 @@ island.onGrowth = (g) => saves.set('growth', g);
 activities.setDay(saves.local<DayState>('day'));
 activities.onDay = (d) => saves.set('day', d);
 const garage = new Garage(island, pockets, hud, voice);
-const app: App = { island, store, net, dialog, panel, hud, voice, map, mailboxes, pockets, garage };
+const convos = new Convos(panel, store, net, island, hud);
+const bubbles = new Bubbles(ui, store, island);
+const town = new TownMeter(ui, store, net, saves);
+const app: App = { island, store, net, dialog, panel, hud, voice, map, mailboxes, pockets, garage, convos };
 const tracks = new Tracks(island, net, saves);
 const funfair = new FunFair(ui, island, garage, panel, hud, voice, saves, pockets, tracks);
 
@@ -84,6 +91,7 @@ function applySaves(player: Record<string, unknown> | undefined) {
     nonogram: null,
     track: null,
     [SCHEDULE_SWITCH_KEY]: null,
+    [TOWN_SETTINGS_KEY]: null,
   });
   for (const [key, value] of Object.entries(got)) applySave(key, value);
   if (island.world) garage.restore();
@@ -98,6 +106,7 @@ function applySave(key: string, value: unknown) {
   else if (key === 'day') activities.setDay(value as DayState);
   else if (key === 'track' && (value as TrackSave | undefined)?.id) tracks.apply();
   else if (key === SCHEDULE_SWITCH_KEY) boards.refresh();
+  else if (key === TOWN_SETTINGS_KEY) town.render();
   // races / nonogram are read from the saves when needed
 }
 saves.onRemote = applySave;
@@ -239,8 +248,13 @@ function handle(msg: Parameters<Parameters<Store['on']>[0]>[0]) {
       startBtn.disabled = false;
       hud.renderSessions();
       updateTitle();
+      island.director.replan();
       break;
     }
+    case 'convo':
+    case 'convoRemoved':
+      island.director.replan();
+      break;
     case 'world':
       setWorld(msg.world);
       break;
@@ -297,7 +311,7 @@ function handle(msg: Parameters<Parameters<Store['on']>[0]>[0]) {
 hud.onMap = () => map.toggle();
 hud.onSound = () => voice.toggle();
 hud.onOptions = () => {
-  if (!dialog.isOpen) openSettings(panel, settings, island);
+  if (!dialog.isOpen) openSettings(panel, settings, island, () => town.settingsSection());
 };
 hud.onTravel = (s) => {
   const b = store.world?.properties.flatMap((p) => p.buildings).find((x) => x.id === s.buildingId);
@@ -365,7 +379,8 @@ type Focus =
   | { kind: 'kart' }
   | { kind: 'board'; building?: import('../../shared/protocol.ts').Building }
   | { kind: 'pumpkin'; wt: import('../../shared/protocol.ts').WorktreeInfo }
-  | { kind: 'fair'; spot: FairSpot };
+  | { kind: 'fair'; spot: FairSpot }
+  | { kind: 'convo'; id: string };
 let focus: Focus | undefined;
 
 function interact(f: Focus | undefined) {
@@ -379,6 +394,9 @@ function interact(f: Focus | undefined) {
   if (f.kind === 'actor') talkTo(f.actor);
   else if (f.kind === 'mail') mailboxes.open(f.building);
   else if (f.kind === 'kart') garage.enter();
+  else if (f.kind === 'convo') {
+    if (!dialog.isOpen && !panel.isOpen) convos.join(f.id);
+  }
   else if (f.kind === 'board') {
     if (f.building) boards.openBoard(f.building);
     else boards.openTown();
@@ -499,7 +517,7 @@ window.addEventListener('keydown', (e) => {
       void pockets.open(panel);
       break;
     case 'KeyO':
-      openSettings(panel, settings, island);
+      openSettings(panel, settings, island, () => town.settingsSection());
       break;
     case 'Tab':
     case 'KeyV':
@@ -651,6 +669,7 @@ island.engine.onTick((dt, t) => {
   const fairSpot = blocked ? undefined : funfair.spotAt(p.pos);
   const pumpkin = blocked || p.driving || actor || mail ? undefined : island.pumpkins.nearest(p.pos);
   const tb = blocked || p.driving || mail ? undefined : island.nearestTaskBoard(p.pos, p.facing);
+  const chat = blocked || p.driving ? undefined : convos.nearby(p.pos);
   garage.update(dt);
   funfair.update(dt);
   if (activities.busy) {
@@ -659,6 +678,9 @@ island.engine.onTick((dt, t) => {
   } else if (fairSpot && !actor && !mail) {
     focus = { kind: 'fair', spot: fairSpot.kind };
     hud.setPrompt(fairSpot.label);
+  } else if (chat) {
+    focus = { kind: 'convo', id: chat.id };
+    hud.setPrompt(chat.status === 'paused' ? '💬 Listen in (the chat is paused)' : '💬 Join the chat');
   } else if (pumpkin) {
     focus = { kind: 'pumpkin', wt: pumpkin.wt };
     hud.setPrompt(`🎃 Worktree · ${pumpkin.wt.branch ?? 'detached HEAD'}`);
@@ -682,6 +704,8 @@ island.engine.onTick((dt, t) => {
     hud.setPrompt(p.driving && !blocked && !funfair.racing ? '🏎️ Get out' : undefined);
   }
   hud.updateTags(island.engine.camera, actor);
+  bubbles.update(island.engine.camera);
+  convos.update(p.pos);
 });
 
 void fontsReady.then(() => island.start());

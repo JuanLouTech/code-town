@@ -19,6 +19,7 @@ import type { Mailboxes } from './ui/terminal.ts';
 import type { Pockets } from './ui/pockets.ts';
 import { COLOR_NAMES, HATS, KART, SHIRTS } from './game/catalog.ts';
 import { TranscriptView, directThread } from './ui/transcript.ts';
+import type { Convos } from './ui/convo.ts';
 
 export interface App {
   island: Island;
@@ -32,6 +33,7 @@ export interface App {
   mailboxes: Mailboxes;
   pockets: Pockets;
   garage: Garage;
+  convos: Convos;
 }
 
 /** What the shop needs from the go-kart. */
@@ -95,6 +97,8 @@ export class Flows {
   /** A conversation that isn't with a villager (a pumpkin) is on screen. */
   private chatting = false;
   private wantExpand = false;
+  /** The "Go chat" tool was used in a live dialog: open the neighbour picker. */
+  private wantChat = false;
   private changeHook?: () => void;
 
   constructor(private app: App) {
@@ -235,13 +239,20 @@ export class Flows {
     const { dialog } = this.app;
     const b = actor.building!;
     dialog.setTools([{ label: '📮 Mailbox', key: 'T', onClick: () => this.mailbox(actor) }]);
+    // Residents only (hired hands don't have neighbours), and only while the town's budget allows chatter.
+    const why = actor.kind === 'resident' ? this.app.convos.whyBusy(actor) ?? this.app.convos.blocked : undefined;
     const c = await dialog.ask(`${pick(HELLOS)} I'm **${actor.name}**, I look after ${place(b)}. Need something done?`, [
       { label: '🌱 I have a job for you', value: 'new' },
       { label: '📜 Let’s pick up an old job', value: 'resume' },
       { label: '📮 Open the mailbox (terminal)', value: 'mail' },
+      ...(actor.kind === 'resident' ? [{ label: '💬 Go chat with…', value: 'chat', hint: why }] : []),
       { label: '👋 Just saying hi!', value: 'bye' },
     ], { cancel: 'bye' });
-    if (c === 'new') await this.newJob(actor, b, false);
+    if (c === 'chat') {
+      if (why) await dialog.say(`Not right now: ${why}.`);
+      else if (await this.app.convos.pickPartner(actor)) return; // off they go; the dialog closes
+      await this.idle(actor);
+    } else if (c === 'new') await this.newJob(actor, b, false);
     else if (c === 'resume') await this.resume(actor, b);
     else if (c === 'mail') {
       this.mailbox(actor);
@@ -334,6 +345,15 @@ export class Flows {
       { label: '📖 Conversation', key: 'R', onClick: () => { this.wantExpand = true; dialog.interrupt(); } },
       { label: '📮 Mailbox', key: 'T', onClick: () => this.mailbox(actor, id) },
       { label: '🔌 Reconnect', key: 'C', onClick: () => void this.reconnectMcp(id).then((m) => this.app.hud.toast(m)) },
+      // A villager between jobs can still go and see a neighbour.
+      ...(actor.kind === 'resident' ? [{ label: '💬 Go chat', key: 'G', onClick: () => {
+        const why = this.app.convos.whyBusy(actor) ?? this.app.convos.blocked;
+        if (why) this.app.hud.toast(`💬 Not right now: ${why}.`);
+        else {
+          this.wantChat = true;
+          dialog.interrupt();
+        }
+      } }] : []),
     ]);
     tools();
     let asideSeen = store.sessions.get(id)?.aside?.ts ?? 0;
@@ -344,6 +364,15 @@ export class Flows {
     let instant = false;
     try {
       for (;;) {
+        if (this.wantChat) {
+          this.wantChat = false;
+          dialog.setStatus(null);
+          if (await this.app.convos.pickPartner(actor)) return; // off they go; the dialog closes
+          prevKey = '';
+          shownNarr = undefined;
+          tools();
+          continue;
+        }
         if (this.wantExpand) {
           this.wantExpand = false;
           dialog.setStatus(null);

@@ -683,3 +683,48 @@ textarea.uploading { background: #f3fbf9 linear-gradient(90deg, transparent, #19
 .kb-run-body { font-size: 13.5px; overflow-wrap: anywhere; }
 .kb-run-body.clamped { max-height: 5.6em; overflow: hidden; }
 .kb-link { border: none; background: transparent; color: var(--teal-dark); font-weight: 800; font-size: 12.5px; cursor: pointer; padding: 2px 0; }
+
+/* ---------- villager conversations ---------- */
+.bubble {
+  position: fixed; left: 0; top: 0; transform: translate(-50%, -100%); display: none;
+  max-width: 230px; padding: 7px 13px; border-radius: 16px; background: #fff; color: var(--ink);
+  font-weight: 700; font-size: 13px; line-height: 1.3; box-shadow: 0 3px 8px rgba(0, 0, 0, 0.18);
+  pointer-events: none !important; margin-top: -30px; /* sits above the name tag */
+}
+.bubble::after {
+  content: ''; position: absolute; left: 50%; bottom: -6px; width: 12px; height: 12px; background: inherit;
+  transform: translateX(-50%) rotate(45deg); border-radius: 0 0 4px 0;
+}
+.bubble.mine { background: #e3f6e3; }
+.bubble.far { padding: 3px 9px; font-size: 14px; }
+.bubble .dots { color: var(--ink-soft); vertical-align: middle; }
+
+.town-chip {
+  position: fixed; top: 152px; left: 18px; max-width: 280px; display: flex; flex-direction: column; gap: 4px;
+  background: var(--cream); border-radius: 18px; padding: 8px 14px 10px; box-shadow: var(--shadow);
+  font-size: 13px; font-weight: 800; color: var(--ink);
+}
+.town-chip .warn { position: absolute; top: 6px; right: 12px; cursor: help; color: var(--orange); font-size: 16px; }
+.town-chip .blocked { color: #c9483a; }
+.town-chip .btn { align-self: flex-start; }
+
+.town-settings { margin-top: 8px; padding-top: 14px; border-top: 3px dashed var(--line); }
+.town-settings-title { font-weight: 900; font-size: 17px; margin-bottom: 10px; }
+.town-usage { margin-bottom: 10px; }
+.town-usage-label { font-size: 12px; font-weight: 800; color: var(--ink-soft); margin-bottom: 4px; }
+.town-bar { position: relative; height: 12px; border-radius: 999px; background: #efe6d3; overflow: visible; }
+.town-bar .fill { height: 100%; border-radius: 999px; background: var(--teal); }
+.town-bar .fill.over { background: var(--coral); }
+.town-bar .ceil { position: absolute; top: -3px; bottom: -3px; width: 3px; margin-left: -1px; border-radius: 2px; background: var(--ink); }
+.town-settings .note { font-size: 12px; color: var(--ink-soft); font-weight: 700; margin-bottom: 14px; }
+.town-settings input.town-num { max-width: 120px; }
+
+.convo-picker { display: flex; flex-direction: column; margin-bottom: 12px; }
+.convo-pick { display: flex; align-items: center; gap: 10px; }
+.convo-pick .face { font-size: 22px; }
+.convo-pick .who { color: var(--ink-soft); font-weight: 700; font-size: 13px; }
+.convo-pick .why { margin-left: auto; font-size: 12px; font-weight: 800; color: var(--ink-soft); }
+.convo-pick.sel { border-color: var(--teal); background: #f5fffc; }
+.convo-pick.off { opacity: 0.5; cursor: default; }
+.convo-pick.off:hover { border-color: var(--line); background: #fff; }
+.convo-blocked { background: #fff1ee; color: #c9483a; border-radius: 14px; padding: 8px 14px; font-weight: 800; margin-bottom: 12px; }

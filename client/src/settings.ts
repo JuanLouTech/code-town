@@ -72,7 +72,7 @@ export function applySettings(s: Settings, island: Island) {
 }
 
 /** The ⚙️ options notebook. Changes apply straight away. */
-export function openSettings(panel: Panel, s: Settings, island: Island) {
+export function openSettings(panel: Panel, s: Settings, island: Island, extra?: () => HTMLElement) {
   const body = h('div');
   for (const o of OPTIONS) {
     const chips = chipGroup(o.choices, s[o.key], (v) => {
@@ -82,6 +82,8 @@ export function openSettings(panel: Panel, s: Settings, island: Island) {
     });
     body.append(field(o.label, chips.el, o.note));
   }
+  // Not display options: the app adds its own sections (e.g. the town's chatter) below them.
+  if (extra) body.append(extra());
   const reset = h('button', { class: 'btn' }, '↩️ Defaults');
   const done = h('button', { class: 'btn primary', 'data-field': '' }, '👍 Done');
   const foot = h('div', { class: 'row end' }, h('div', { class: 'kbd-hint' }, 'Tab / ↑↓ rows · ←→ choose · Esc close'), reset, done);
@@ -91,7 +93,7 @@ export function openSettings(panel: Panel, s: Settings, island: Island) {
     saveSettings(s);
     applySettings(s, island);
     panel.close();
-    openSettings(panel, s, island);
+    openSettings(panel, s, island, extra);
   });
   const root = panel.open({ title: '⚙️ Options', color: '#6d7f99', body, foot, form: true, kind: 'options' });
   formNav(root.parentElement!, { submit: () => panel.close() });

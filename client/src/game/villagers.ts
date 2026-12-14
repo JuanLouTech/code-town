@@ -1,9 +1,9 @@
 import * as THREE from 'three';
 import type { RunInfo } from '../../../shared/tasks.ts';
-import type { AgentInfo, Building, Look, Resident, SessionSummary, SoulsState, Species, VisitorInfo, WorldState } from '../../../shared/protocol.ts';
+import type { AgentInfo, Building, ConvoInfo, Look, Resident, SessionSummary, SoulsState, Species, VisitorInfo, WorldState } from '../../../shared/protocol.ts';
 import { Character, type Action } from './character.ts';
 import type { Effects } from './effects.ts';
-import { PITCH, attentionSpot, frameFace, frameOf, frameToWorld, lotSpots, plazaLayout, route, type Occupancy } from './layout.ts';
+import { HALF, PITCH, attentionSpot, frameFace, frameOf, frameToWorld, lotSpots, plazaLayout, route, type Occupancy } from './layout.ts';
 import type { Emote } from './props.ts';
 
 export type ActorKind = 'resident' | 'mercenary' | 'gnome' | 'npc' | 'visitor';
@@ -59,6 +59,8 @@ export class Actor {
   lingerUntil = 0;
   lingerAction: Action = 'idle';
   sessionId?: string;
+  /** The conversation whose circle this villager is standing in (see Director.convoCircle). */
+  convoId?: string;
   agent?: AgentInfo;
   /** For a visitor: the outside (terminal) session it stands for. */
   visitor?: VisitorInfo;
@@ -148,6 +150,8 @@ export class Director {
   souls: () => SoulsState = () => ({ moods: {}, dreaming: [] });
   /** Scheduled cards due or running right now; set by the app. */
   runs: () => RunInfo[] = () => [];
+  /** Villager conversations right now; set by the app. */
+  convos: () => ConvoInfo[] = () => [];
   private chairs = new Map<string, THREE.Object3D>(); // residentId -> chair pivot
   private lastPlan = 0;
   onSpeak?: (actor: Actor) => void;
@@ -241,6 +245,63 @@ export class Director {
   removeSession(id: string) {
     this.sessions.delete(id);
     this.lastPlan = 0;
+  }
+
+  /** Plans again on the next frame (a conversation changed). */
+  replan() {
+    this.lastPlan = 0;
+  }
+
+  /** Where a conversation meets: on the road just outside the building's gate (same spot as fast travel). */
+  meetingSpot(buildingId: string): THREE.Vector3 | undefined {
+    const b = this.world && this.building(buildingId);
+    return b ? frameToWorld(frameOf(this.occ, this.world, b), 0, HALF + 2) : undefined;
+  }
+
+  /**
+   * Where every villager in a live conversation (gathering, talking, wrapping) should stand: evenly
+   * spaced on a small circle, facing the middle, with one gap left open towards the camera when the
+   * player has stepped in. Villagers who were in a circle and no longer are get released: after an
+   * ended conversation they linger a moment so the last bubble can be read.
+   */
+  private convoCircle(t: number): Map<Actor, Goal> {
+    const out = new Map<Actor, Goal>();
+    const convos = this.convos();
+    for (const c of convos) {
+      if (c.status === 'paused' || c.status === 'ended') continue;
+      const centre = this.meetingSpot(c.buildingId);
+      if (!centre) continue;
+      const here = c.villagers.filter((id) => !c.gone.includes(id));
+      const slots = here.length + (c.player ? 1 : 0);
+      const radius = Math.min(1.6, 1.3 + 0.1 * Math.max(0, here.length - 3));
+      here.forEach((id, k) => {
+        const a = this.actors.get(id);
+        if (!a || a.kind !== 'resident' || a.talking) return;
+        // Keep the side towards the camera open, so nobody stands with their back to you: with the
+        // player in, their gap is the slot nearest the camera; without, the villagers stand around
+        // the far side (two of them side by side, facing each other).
+        const ang = c.player ? (Math.PI * 2 * (k + 1)) / slots : (Math.PI * 2 * (k + 0.5)) / slots;
+        const x = centre.x + Math.sin(ang) * radius, z = centre.z + Math.cos(ang) * radius;
+        out.set(a, {
+          key: `convo:${c.id}:${k}/${slots}:${centre.x.toFixed(1)},${centre.z.toFixed(1)}`,
+          pos: new THREE.Vector3(x, 0, z),
+          face: Math.atan2(centre.x - x, centre.z - z),
+          action: c.speaking === id ? 'think' : 'idle',
+        });
+        a.convoId = c.id;
+      });
+    }
+    const byId = new Map(convos.map((c) => [c.id, c]));
+    for (const a of this.actors.values()) {
+      if (!a.convoId || out.has(a)) continue;
+      const c = byId.get(a.convoId);
+      if (c?.status === 'ended' && !c.gone.includes(a.id)) {
+        a.lingerUntil = t + 3;
+        a.lingerAction = 'idle';
+      }
+      a.convoId = undefined;
+    }
+    return out;
   }
 
   isDreaming(a: Actor) {
@@ -347,7 +408,19 @@ export class Director {
     }
     for (const m of [work, attention]) for (const arr of m.values()) arr.sort((x, y) => x.id.localeCompare(y.id));
 
+    const circle = this.convoCircle(t);
     for (const [a, { type, s }] of states) {
+      const cg = circle.get(a);
+      if (cg) {
+        // In a conversation: this overrides whatever their session would have them do.
+        if (a.goal?.key !== cg.key) {
+          a.speed = 4.4;
+          a.lingerUntil = 0;
+          a.goTo(cg, this.occ);
+        } else if (a.goal !== cg && a.goal) a.goal.action = cg.action;
+        a.char.setEmote(null, t);
+        continue;
+      }
       if (a.talking || a.now < a.lingerUntil) {
         // Standing next to the player: don't wander off yet, just look busy.
         a.lingerAction = type === 'work' ? 'think' : type === 'attention' ? 'wave' : 'idle';

@@ -503,6 +503,10 @@ export class SessionManager extends EventEmitter {
         this.refreshTitle(sess);
         break;
       }
+      case 'rate_limit_event':
+        // The plan's real usage, shared with the town's budget.
+        this.emit('rateLimit', (m as SDKMessage & { type: 'rate_limit_event' }).rate_limit_info);
+        return;
       default:
         break;
     }

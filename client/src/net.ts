@@ -1,5 +1,5 @@
 import type {
-  ClientMsg, CommandInfo, HistoryItem, McpServerInfo, ServerMsg, SessionSummary, SoulsState, StartOptions, TermInfo, TranscriptEntry, VisitorInfo, WorktreeDetail,
+  ClientMsg, CommandInfo, ConvoInfo, HistoryItem, McpServerInfo, ServerMsg, SessionSummary, SoulsState, StartOptions, TermInfo, TownState, TranscriptEntry, VisitorInfo, WorktreeDetail,
   WorktreeInfo, WorldState,
 } from '../../shared/protocol.ts';
 import type { Board, BoardColumn, RunInfo, TaskDraft } from '../../shared/tasks.ts';
@@ -24,6 +24,10 @@ export class Store {
   boards?: Map<string, Board>;
   /** Scheduled cards that are due or being worked on right now. */
   runs: RunInfo[] = [];
+  /** Villager conversations by id (`convo:<uuid>`), ended ones included until the server removes them. */
+  convos = new Map<string, ConvoInfo>();
+  /** The town's budget; undefined until a server that has conversations says hello. */
+  town?: TownState;
   private listeners = new Set<Listener>();
 
   on(fn: Listener) {
@@ -45,6 +49,20 @@ export class Store {
         this.souls = msg.souls ?? { moods: {}, dreaming: [] };
         this.boards = msg.boards ? new Map(msg.boards.map((b) => [b.buildingId, b])) : undefined;
         this.runs = msg.runs ?? [];
+        // Whatever we held is stale after a reconnect: the hello is the whole truth.
+        this.convos = new Map((msg.convos ?? []).map((c) => [c.id, c]));
+        this.town = msg.town;
+        break;
+      case 'convo':
+        this.convos.set(msg.convo.id, msg.convo);
+        break;
+      case 'convoRemoved':
+        this.convos.delete(msg.id);
+        this.entries.delete(msg.id);
+        this.complete.delete(msg.id);
+        break;
+      case 'town':
+        this.town = msg.town;
         break;
       case 'board':
         (this.boards ??= new Map()).set(msg.board.buildingId, msg.board);
@@ -155,6 +173,7 @@ export class Net {
       case 'task.saved': return `task:${msg.reqId}`;
       case 'visitor.stopped': return `visitorStop:${msg.sessionId}`;
       case 'mcp.reconnected': return `mcp:${msg.id}`;
+      case 'convo.started': return `convo:${msg.reqId}`;
       default: return undefined;
     }
   }
@@ -250,6 +269,14 @@ export class Net {
     const res = await this.request<Extract<ServerMsg, { t: 'mcp.reconnected' }>>(`mcp:${id}`, { t: 'mcp.reconnect', id }, 60_000);
     if (res.error) throw new Error(res.error);
     return res.servers;
+  }
+
+  /** Asks `from` to go and chat with `to`; resolves to the new conversation's id, or throws the server's reason. */
+  async startConvo(from: string, to: string, topic?: string): Promise<string> {
+    const reqId = Math.random().toString(36).slice(2);
+    const res = await this.request<Extract<ServerMsg, { t: 'convo.started' }>>(`convo:${reqId}`, { t: 'convo.start', reqId, from, to, topic: topic || undefined }, 15_000);
+    if (!res.id) throw new Error(res.error ?? 'They couldn’t get a chat going.');
+    return res.id;
   }
 
   async build(parentId: string | null, name: string, git: boolean) {

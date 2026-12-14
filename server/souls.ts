@@ -10,6 +10,25 @@ const JOURNAL_TAIL = 20;
 /** A `.dreaming` marker older than this is a crashed consolidation job, not a dream. */
 const DREAM_STALE_MS = 2 * 60 * 60_000;
 const MOOD_MAX = 60;
+/** Social journal lines a chatting villager remembers. */
+const SOCIAL_TAIL = 8;
+/** Journal lines the town writes after a chat carry this tag; work sessions skip them so gossip can't push work notes out. */
+export const SOCIAL_TAG = '[social]';
+const isSocial = (line: string) => /^- [^[]{0,40}\[social\]/.test(line);
+
+/** A journal timestamp in local time: `2026-12-14 19:05`. */
+function stamp(d = new Date()) {
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+function journalLines(soulDir: string): string[] {
+  try {
+    return fs.readFileSync(path.join(soulDir, 'journal.md'), 'utf8').split('\n').filter((l) => l.startsWith('- '));
+  } catch {
+    return [];
+  }
+}
 
 /** Residents' folder names: the id with anything unusual as a dash (`code-town#0` → `code-town-0`). */
 function slug(residentId: string) {
@@ -101,13 +120,8 @@ export class Souls {
   prompt(soulDir: string, name: string, look: Look, building: Building): string {
     const soul = readCapped(path.join(soulDir, 'SOUL.md'), SOUL_MAX);
     const memory = readCapped(path.join(soulDir, 'MEMORY.md'), MEMORY_MAX);
-    let journal: string | undefined;
-    try {
-      const lines = fs.readFileSync(path.join(soulDir, 'journal.md'), 'utf8').split('\n').filter((l) => l.startsWith('- '));
-      if (lines.length) journal = lines.slice(-JOURNAL_TAIL).join('\n');
-    } catch {
-      // no journal yet
-    }
+    const work = journalLines(soulDir).filter((l) => !isSocial(l));
+    const journal = work.length ? work.slice(-JOURNAL_TAIL).join('\n') : undefined;
     const hat = look.hat && look.hat !== 'none' ? ` wearing a ${look.hat === 'hardhat' ? 'hard hat' : look.hat === 'straw' ? 'straw hat' : look.hat}` : '';
     const out = [
       `# Who you are on the island`,
@@ -130,5 +144,36 @@ export class Souls {
       `\`- YYYY-MM-DD HH:MM note\` to \`${path.join(soulDir, 'journal.md')}\`. Keep it rare and short. Leave SOUL.md and MEMORY.md alone after creating them:`,
       `a consolidation pass digests the journal into them.`);
     return out.join('\n');
+  }
+
+  /**
+   * What a villager brings to a social chat: personality, mood and their recent social notes.
+   * Deliberately no MEMORY.md and no work journal, so nothing about a project can travel to
+   * whoever they're chatting with.
+   */
+  social(residentId: string): { soul?: string; mood?: string; notes: string[] } {
+    const d = this.dirFor(residentId);
+    if (!d) return { notes: [] };
+    return {
+      soul: readCapped(path.join(d, 'SOUL.md'), SOUL_MAX),
+      mood: readMood(d),
+      notes: journalLines(d).filter(isSocial).slice(-SOCIAL_TAIL),
+    };
+  }
+
+  /** Appends one tagged line to a villager's journal (the dream digests it later). */
+  journal(residentId: string, note: string, tag = SOCIAL_TAG) {
+    const d = this.dirFor(residentId);
+    const text = note.replace(/\s+/g, ' ').trim().slice(0, 240);
+    if (!d || !text) return;
+    const file = path.join(d, 'journal.md');
+    let prefix = '';
+    try {
+      const cur = fs.readFileSync(file, 'utf8');
+      if (cur && !cur.endsWith('\n')) prefix = '\n';
+    } catch {
+      // first line
+    }
+    fs.appendFileSync(file, `${prefix}- ${stamp()} ${tag} ${text}\n`);
   }
 }

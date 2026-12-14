@@ -205,6 +205,79 @@ export function defaultAuthor(kind: EntryKind, villagerId: string | undefined): 
   return undefined;
 }
 
+/**
+ * A conversation between villagers (stage 2 of the agentic villagers epic). The moderator on the
+ * server runs it: every line is a real model call. Its entries travel like a session's (`entries`
+ * keyed by the convo id, `{t:'transcript', id}` fetches them all), always with an explicit author.
+ * Villager lines are `assistant`, the player's are `user`, harness lines (joins, pauses, endings) `system`.
+ */
+export type ConvoStatus =
+  | 'gathering'  // walking over to the meeting spot
+  | 'talking'
+  | 'wrapping'   // everyone is saying a last line
+  | 'paused'     // the town's usage budget ran out: resumes after `pausedUntil`
+  | 'ended';     // over; removed from the island shortly after
+
+export interface ConvoInfo {
+  id: string;              // `convo:<uuid>`
+  kind: 'social';
+  topic?: string;
+  /** Where they meet: in front of this building (the invitee's house). */
+  buildingId: string;
+  /** Resident ids still in the circle, in speaking order (the one who started it first). */
+  villagers: string[];
+  /** Villagers who left early (they walk off). */
+  gone: string[];
+  /** The player stepped into the circle. */
+  player: boolean;
+  playerTyping: boolean;
+  status: ConvoStatus;
+  /** The villager thinking up their line right now (a "…" bubble). */
+  speaking?: string;
+  lines: number;
+  maxLines: number;
+  startedAt: number;
+  updatedAt: number;
+  pausedUntil?: number;
+  /** One line for the UI: why it's paused, or how it ended. */
+  note?: string;
+  costUsd: number;
+}
+
+/** One plan usage window, as a percentage of the limit. */
+export interface PlanWindow { used: number; resetsAt?: number }
+
+/** The town's budget: what the plan has left and what the villagers' chatter has spent. */
+export interface TownState {
+  fiveHour?: PlanWindow;
+  sevenDay?: PlanWindow;
+  limitStatus?: 'allowed' | 'allowed_warning' | 'rejected';
+  /** Extra (paid) usage is switched on for the plan: going over the limits would cost money. */
+  extraUsage?: boolean;
+  /** When plan usage was last read (ms). Missing = unknown so far. */
+  checkedAt?: number;
+  /** The town's own spend (social chatter) in the current 5-hour window. */
+  spentUsd: number;
+  tokens: number;
+  /** Why villagers can't chat right now. Missing = they can. */
+  blocked?: string;
+  resumesAt?: number;
+}
+
+/** Town switches, stored with the player's settings under `TOWN_SETTINGS_KEY`. */
+export interface TownSettings {
+  /** The town only chats while the 5-hour window is under this percentage. */
+  fiveHourCeiling: number;
+  /** …and the weekly window under this one. */
+  weekCeiling: number;
+  /** Lines in a conversation before everyone says goodbye. */
+  maxLines: number;
+  /** What villagers call the player. Empty = "the player". */
+  playerName: string;
+}
+export const TOWN_SETTINGS_KEY = 'town';
+export const TOWN_DEFAULTS: TownSettings = { fiveHourCeiling: 70, weekCeiling: 80, maxLines: 8, playerName: '' };
+
 export interface HistoryItem {
   sessionId: string;
   title: string;
@@ -309,10 +382,17 @@ export type ClientMsg =
   | { t: 'term.escape'; termId: string }
   | { t: 'term.attach'; termId: string; cols: number; rows: number }
   | { t: 'visitor.stop'; sessionId: string }
-  | { t: 'mcp.reconnect'; id: string };
+  | { t: 'mcp.reconnect'; id: string }
+  | { t: 'convo.start'; reqId: string; from: string; to: string; topic?: string }
+  | { t: 'convo.join'; id: string }                       // the player steps into the circle
+  | { t: 'convo.say'; id: string; text: string }          // empty text = pass (let them carry on)
+  | { t: 'convo.typing'; id: string; typing: boolean }    // they wait while the player types
+  | { t: 'convo.leave'; id: string }                      // the player steps out
+  | { t: 'convo.end'; id: string }                        // the player breaks it up
+  | { t: 'town.home' };                                   // kill switch: every conversation ends, everyone goes home
 
 export type ServerMsg =
-  | { t: 'hello'; world: WorldState; sessions: SessionSummary[]; claudeVersion?: string; commands: Record<string, CommandInfo[]>; player?: Record<string, unknown>; tracks?: TrackDef[]; worktrees?: WorktreeInfo[]; visitors?: VisitorInfo[]; terms?: TermInfo[]; souls?: SoulsState; boards?: Board[]; runs?: RunInfo[] }
+  | { t: 'hello'; world: WorldState; sessions: SessionSummary[]; claudeVersion?: string; commands: Record<string, CommandInfo[]>; player?: Record<string, unknown>; tracks?: TrackDef[]; worktrees?: WorktreeInfo[]; visitors?: VisitorInfo[]; terms?: TermInfo[]; souls?: SoulsState; boards?: Board[]; runs?: RunInfo[]; convos?: ConvoInfo[]; town?: TownState }
   | { t: 'commands'; id: string; commands: CommandInfo[] }
   | { t: 'souls'; souls: SoulsState }
   | { t: 'term.data'; termId: string; data: string }
@@ -341,7 +421,11 @@ export type ServerMsg =
   | { t: 'started'; reqId: string; id?: string; error?: string; session?: SessionSummary }
   | { t: 'built'; buildingId?: string; error?: string }
   | { t: 'toast'; level: 'info' | 'error'; text: string }
-  | { t: 'bye'; stopped: number };
+  | { t: 'bye'; stopped: number }
+  | { t: 'convo'; convo: ConvoInfo }
+  | { t: 'convoRemoved'; id: string }
+  | { t: 'convo.started'; reqId: string; id?: string; error?: string }
+  | { t: 'town'; town: TownState };
 
 export const MODEL_CHOICES: { value: string; label: string }[] = [
   { value: '', label: 'Default' },
