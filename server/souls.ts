@@ -12,6 +12,8 @@ const DREAM_STALE_MS = 2 * 60 * 60_000;
 const MOOD_MAX = 60;
 /** Social journal lines a chatting villager remembers. */
 const SOCIAL_TAIL = 8;
+/** Plus up to this many older social notes about whoever they're chatting with. */
+const SOCIAL_ABOUT = 3;
 /** Journal lines the town writes after a chat carry this tag; work sessions skip them so gossip can't push work notes out. */
 export const SOCIAL_TAG = '[social]';
 const isSocial = (line: string) => /^- [^[]{0,40}\[social\]/.test(line);
@@ -82,11 +84,11 @@ export class Souls {
     }
   }
 
-  /** The resident's own folder (created on demand), or undefined when souls are off. */
-  dirFor(residentId: string): string | undefined {
+  /** The resident's own folder (created on demand unless `create` is false), or undefined when souls are off. */
+  dirFor(residentId: string, create = true): string | undefined {
     if (!this.dir || residentId.startsWith('merc:')) return undefined;
     const d = path.join(this.dir, slug(residentId));
-    fs.mkdirSync(d, { recursive: true });
+    if (create) fs.mkdirSync(d, { recursive: true });
     return d;
   }
 
@@ -151,13 +153,18 @@ export class Souls {
    * Deliberately no MEMORY.md and no work journal, so nothing about a project can travel to
    * whoever they're chatting with.
    */
-  social(residentId: string): { soul?: string; mood?: string; notes: string[] } {
+  social(residentId: string, about: string[] = []): { soul?: string; mood?: string; notes: string[] } {
     const d = this.dirFor(residentId);
     if (!d) return { notes: [] };
+    const all = journalLines(d).filter(isSocial);
+    const tail = all.slice(-SOCIAL_TAIL);
+    // Older notes about whoever they're talking to, so they can pick up where they left off.
+    const names = about.filter(Boolean).map((n) => new RegExp(`(?<![\\p{L}\\p{N}])${n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}])`, 'iu'));
+    const older = all.slice(0, -SOCIAL_TAIL).filter((l) => names.some((re) => re.test(l))).slice(-SOCIAL_ABOUT);
     return {
       soul: readCapped(path.join(d, 'SOUL.md'), SOUL_MAX),
       mood: readMood(d),
-      notes: journalLines(d).filter(isSocial).slice(-SOCIAL_TAIL),
+      notes: [...older, ...tail],
     };
   }
 

@@ -1,5 +1,6 @@
 import type { Building, HistoryItem, PendingRequest, SessionSummary, ServerMsg, StartOptions, WorktreeInfo } from '../../shared/protocol.ts';
 import { PERMISSION_CHOICES } from '../../shared/protocol.ts';
+import { STAT_KEYS, energyAt } from '../../shared/social.ts';
 import type { Island } from './game/island.ts';
 import type { Actor } from './game/villagers.ts';
 import type { Net, Store } from './net.ts';
@@ -163,7 +164,7 @@ export class Flows {
     actor.talking = true;
     actor.talkTarget = player.pos;
     player.facing = Math.atan2(actor.pos.x - player.pos.x, actor.pos.z - player.pos.z);
-    dialog.open({ name: actor.name, color: colorFor(actor.look.species), voice: actor.voice, facts: this.factsOf(actor) });
+    dialog.open({ name: actor.name, color: colorFor(actor.look.species), voice: actor.voice, facts: this.factsOf(actor), social: this.socialOf(actor) });
     try {
       if (actor.id === 'npc:receptionist') await this.receptionist(actor);
       else if (actor.id === 'npc:architect') await this.architect();
@@ -201,6 +202,21 @@ export class Flows {
     const house = b.role === 'main' ? `🏛️ ${b.name} town hall` : `🏡 ${b.name.split('/').pop()}`;
     const mood = this.app.island.director.moodOf(actor);
     return [actor.kind === 'mercenary' ? `🧑‍🌾 farmhand · ${house}` : house, mood].filter(Boolean).join(' · ');
+  }
+
+  /** A resident's social side: an energy bar and the four stats (why they fit, as a tooltip). Nothing if the town has no entry. */
+  private socialOf(actor: Actor): HTMLElement | undefined {
+    const v = actor.kind === 'resident' ? this.app.store.town?.social?.villagers[actor.id] : undefined;
+    if (!v) return undefined;
+    const now = Math.round(energyAt(v, v.tank));
+    const bar = h('div', { class: 'social-bar', title: `Social energy ${now}/${v.tank}: it drains with chats and refills with time` },
+      h('div', { class: 'fill', style: `width:${v.tank ? Math.min(100, (now / v.tank) * 100) : 0}%` }));
+    const stats = v.stats
+      ? STAT_KEYS.map((k) => `${k[0].toUpperCase()}${k.slice(1)} ${v.stats![k]}`).join(' · ')
+      : 'Stats not rolled yet';
+    return h('div', { class: 'social-block' },
+      h('div', { class: 'social-energy' }, `⚡ Energy ${now}/${v.tank}`, bar),
+      h('div', { class: 'social-stats', title: v.why ?? '' }, stats));
   }
 
   private mailbox(actor: Actor, sessionId?: string, run?: string) {

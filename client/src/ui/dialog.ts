@@ -10,6 +10,8 @@ export interface Speaker {
   voice: number;
   /** Plain facts under the name (house, mood line), not spoken. */
   facts?: string;
+  /** A compact block under the facts (a resident's social energy and stats). */
+  social?: HTMLElement;
 }
 
 /** Options for a line in the bubble. */
@@ -64,6 +66,7 @@ export class Dialog {
   private box = el('div', 'dialog');
   private nameEl = el('div', 'dialog-name');
   private factsEl = el('div', 'dialog-facts');
+  private socialEl = el('div', 'dialog-social');
   private tagEl = el('div', 'dialog-tag');
   private toolsEl = el('div', 'dialog-tools');
   private textEl = el('div', 'dialog-text ui-scroll');
@@ -84,7 +87,7 @@ export class Dialog {
   onToast?: (text: string) => void;
 
   constructor(root: HTMLElement, private voice: Voice) {
-    this.box.append(this.nameEl, this.toolsEl, this.factsEl, this.tagEl, this.textEl, this.detailEl, this.statusEl, this.composeEl, this.nextEl);
+    this.box.append(this.nameEl, this.toolsEl, this.factsEl, this.socialEl, this.tagEl, this.textEl, this.detailEl, this.statusEl, this.composeEl, this.nextEl);
     this.layer.append(this.box, this.choicesEl);
     root.append(this.layer);
     this.detailEl.style.display = 'none';
@@ -108,6 +111,7 @@ export class Dialog {
     this.nameEl.textContent = sp.name;
     this.nameEl.style.background = sp.color;
     this.factsEl.textContent = sp.facts ?? '';
+    this.socialEl.replaceChildren(...(sp.social ? [sp.social] : []));
     this.layer.classList.add('open');
     this.isOpen = true;
     this.setTools([]);

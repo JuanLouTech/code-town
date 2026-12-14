@@ -2,6 +2,7 @@
 
 import type { Board, RunInfo, TaskDraft } from './tasks.ts';
 import type { TrackDef, TrackRun } from './tracks.ts';
+import type { TownSocial } from './social.ts';
 
 export type Species =
   | 'cat' | 'dog' | 'bear' | 'rabbit' | 'frog' | 'duck' | 'mouse' | 'fox'
@@ -221,6 +222,8 @@ export type ConvoStatus =
 export interface ConvoInfo {
   id: string;              // `convo:<uuid>`
   kind: 'social';
+  /** Who started it: the player ("Go chat with…") or the town clock (a wakeup). Missing = the player. */
+  origin?: 'player' | 'wakeup';
   topic?: string;
   /** Where they meet: in front of this building (the invitee's house). */
   buildingId: string;
@@ -262,6 +265,8 @@ export interface TownState {
   /** Why villagers can't chat right now. Missing = they can. */
   blocked?: string;
   resumesAt?: number;
+  /** Wakeups, energy and stats. */
+  social?: TownSocial;
 }
 
 /** Town switches, stored with the player's settings under `TOWN_SETTINGS_KEY`. */
@@ -274,9 +279,13 @@ export interface TownSettings {
   maxLines: number;
   /** What villagers call the player. Empty = "the player". */
   playerName: string;
+  /** Villagers wander over to chat on their own (the town clock). */
+  wakeups: boolean;
+  /** About how often the town clock nudges someone, in minutes (give or take half). */
+  wakeEveryMin: number;
 }
 export const TOWN_SETTINGS_KEY = 'town';
-export const TOWN_DEFAULTS: TownSettings = { fiveHourCeiling: 70, weekCeiling: 80, maxLines: 8, playerName: '' };
+export const TOWN_DEFAULTS: TownSettings = { fiveHourCeiling: 70, weekCeiling: 80, maxLines: 8, playerName: '', wakeups: false, wakeEveryMin: 30 };
 
 export interface HistoryItem {
   sessionId: string;
@@ -389,7 +398,8 @@ export type ClientMsg =
   | { t: 'convo.typing'; id: string; typing: boolean }    // they wait while the player types
   | { t: 'convo.leave'; id: string }                      // the player steps out
   | { t: 'convo.end'; id: string }                        // the player breaks it up
-  | { t: 'town.home' };                                   // kill switch: every conversation ends, everyone goes home
+  | { t: 'town.home' }                                    // kill switch: every conversation ends, everyone goes home
+  | { t: 'town.nudge' };                                  // the town clock nudges someone now (same rules as a wakeup)
 
 export type ServerMsg =
   | { t: 'hello'; world: WorldState; sessions: SessionSummary[]; claudeVersion?: string; commands: Record<string, CommandInfo[]>; player?: Record<string, unknown>; tracks?: TrackDef[]; worktrees?: WorktreeInfo[]; visitors?: VisitorInfo[]; terms?: TermInfo[]; souls?: SoulsState; boards?: Board[]; runs?: RunInfo[]; convos?: ConvoInfo[]; town?: TownState }

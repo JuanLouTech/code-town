@@ -8,6 +8,7 @@ import { Convos } from './convos.ts';
 import { SCHEDULE_SWITCH_KEY } from '../shared/tasks.ts';
 import { PlayerStore } from './player.ts';
 import { Scheduler } from './scheduler.ts';
+import { Social, Wakeups } from './social.ts';
 import { TaskStore } from './tasks.ts';
 import { TrackStore } from './tracks.ts';
 import { SessionManager } from './sessions.ts';
@@ -219,13 +220,20 @@ scheduler.start();
 
 // Villagers chatting with each other. They only talk while the island is open in a browser (everything is visible).
 const town = new TownBudget(path.join(DATA_DIR, 'convos'), player, path.join(DATA_DIR, 'convos', 'room'), CLAUDE_BIN);
-const convos = new Convos(world, sessions, souls, town, DATA_DIR, CLAUDE_BIN, () => wss.clients.size > 0);
+const social = new Social(world, souls, town, DATA_DIR, path.join(DATA_DIR, 'convos', 'room'), CLAUDE_BIN);
+const convos = new Convos(world, sessions, souls, social, town, DATA_DIR, CLAUDE_BIN, () => wss.clients.size > 0);
+// The town clock: now and then it nudges one villager to go chat with a neighbour (Options → Town chatter).
+const wakeups = new Wakeups(social, convos, town, sessions, () => wss.clients.size > 0);
+town.social = () => social.state(town.settings().wakeups, wakeups.nextAt);
+social.onChange = () => town.changed();
+wakeups.onToast = (text) => broadcast({ t: 'toast', level: 'info', text });
 town.onChange = (state) => broadcast({ t: 'town', town: state });
 convos.on('convo', (convo) => broadcast({ t: 'convo', convo }));
 convos.on('removed', (id) => broadcast({ t: 'convoRemoved', id }));
 convos.on('entries', (id, entries) => broadcast({ t: 'entries', id, entries }));
 sessions.on('rateLimit', (info) => town.noteRateLimit(info));
 convos.start();
+wakeups.start();
 // Windows roll over and spend ages out of the 5-hour tally even when nothing happens.
 setInterval(() => town.changed(), 60_000).unref();
 
@@ -295,7 +303,7 @@ async function route(ws: WebSocket, msg: ClientMsg) {
       break;
     case 'convo.start':
       try {
-        const id = await convos.begin(String(msg.from), String(msg.to), typeof msg.topic === 'string' ? msg.topic : undefined);
+        const id = await convos.begin(String(msg.from), String(msg.to), { topic: typeof msg.topic === 'string' ? msg.topic : undefined });
         send(ws, { t: 'convo.started', reqId: msg.reqId, id });
       } catch (err) {
         send(ws, { t: 'convo.started', reqId: msg.reqId, error: (err as Error).message });
@@ -319,6 +327,13 @@ async function route(ws: WebSocket, msg: ClientMsg) {
     case 'town.home': {
       const n = convos.home();
       broadcast({ t: 'toast', level: 'info', text: n ? '🏠 Everyone home: the chats are over.' : 'Nobody was chatting.' });
+      break;
+    }
+    case 'town.nudge': {
+      // A start is announced to everyone by the clock itself; anything else only to whoever asked.
+      void wakeups.nudge().then((out) => {
+        if (!out.started) send(ws, { t: 'toast', level: 'info', text: `🎲 ${out.text}` });
+      });
       break;
     }
     case 'history':
@@ -450,7 +465,10 @@ async function route(ws: WebSocket, msg: ClientMsg) {
     case 'save': {
       player.set(msg.key, msg.value);
       if (msg.key === SCHEDULE_SWITCH_KEY) scheduler.poke();
-      if (msg.key === TOWN_SETTINGS_KEY) town.changed();
+      if (msg.key === TOWN_SETTINGS_KEY) {
+        wakeups.poke();
+        town.changed();
+      }
       // Other open tabs follow along, so none of them overwrites this with an older copy.
       const data = JSON.stringify({ t: 'player', key: msg.key, value: msg.value } satisfies ServerMsg);
       for (const other of wss.clients) if (other !== ws && other.readyState === WebSocket.OPEN) other.send(data);
@@ -500,6 +518,7 @@ async function shutdown() {
   worktrees.stop();
   tasks.stop();
   scheduler.stop();
+  wakeups.stop();
   convos.stop();
   player.flush();
   const deadline = Date.now() + 4000;

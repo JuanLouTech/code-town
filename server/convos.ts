@@ -6,6 +6,8 @@ import { query } from '@anthropic-ai/claude-agent-sdk';
 import { PLAYER_ID, type Building, type ConvoInfo, type Resident, type SessionSummary, type TranscriptEntry } from '../shared/protocol.ts';
 import type { SessionManager } from './sessions.ts';
 import type { Souls } from './souls.ts';
+import { ENERGY_PER_CHAT, ENERGY_PER_LINE, chattyWindow } from '../shared/social.ts';
+import type { Social } from './social.ts';
 import { isolatedOptions, type TownBudget } from './town.ts';
 import type { World } from './world.ts';
 
@@ -75,6 +77,10 @@ interface Convo {
   /** When it last had something happen; a pause is "stale" counted from here. */
   pausedAt?: number;
   saveTimer?: NodeJS.Timeout;
+  /** A wakeup's opener: bring up something new, or catch up. */
+  opener?: 'fresh' | 'catch-up';
+  /** Villagers who ran out of energy: their goodbye says they're heading home. */
+  tired: Set<string>;
 }
 
 interface Saved {
@@ -86,6 +92,8 @@ interface Saved {
   remember: Record<string, string>;
   spoke: string[];
   playerJoined: boolean;
+  opener?: 'fresh' | 'catch-up';
+  tired?: string[];
 }
 
 const UUID_FILE = /^[0-9a-f-]{36}\.json$/;
@@ -122,6 +130,7 @@ export class Convos extends EventEmitter {
     private world: World,
     private sessions: SessionManager,
     private souls: Souls,
+    private social: Social,
     private budget: TownBudget,
     dataDir: string,
     private claudeBin: string | undefined,
@@ -158,9 +167,19 @@ export class Convos extends EventEmitter {
     return this.convos.get(id)?.entries;
   }
 
+  /** No room for another chat right now. */
+  full(): boolean {
+    return [...this.convos.values()].filter((c) => c.info.status !== 'ended').length >= MAX_CONVOS;
+  }
+
   // ── Starting ──────────────────────────────────────────────────────────
 
-  async begin(from: string, to: string, topic?: string): Promise<string> {
+  /**
+   * Starts a chat: `from` walks over to `to`. The player starts them by hand; the town clock
+   * (`origin: 'wakeup'`) only on a plan usage read it can trust.
+   */
+  async begin(from: string, to: string, opts: { topic?: string; origin?: 'player' | 'wakeup'; opener?: 'fresh' | 'catch-up' } = {}): Promise<string> {
+    const { topic, origin = 'player' } = opts;
     if (from === to) throw new Error('They’d be talking to themselves.');
     const a = this.resident(from);
     const b = this.resident(to);
@@ -169,30 +188,38 @@ export class Convos extends EventEmitter {
       const why = this.busyReason(r.id);
       if (why) throw new Error(`${r.name} ${why}.`);
     }
-    const live = [...this.convos.values()].filter((c) => c.info.status !== 'ended');
-    if (live.length >= MAX_CONVOS) throw new Error(`${MAX_CONVOS} chats are already going. Let one finish first.`);
+    if (this.full()) throw new Error(`${MAX_CONVOS} chats are already going. Let one finish first.`);
     const verdict = await this.budget.check();
     if (verdict.blocked) throw new Error(`The town is resting: ${verdict.blocked}`);
-    // Re-check after the await: someone may have been picked meanwhile.
+    if (origin === 'wakeup' && !this.budget.known()) throw new Error('Plan usage is unknown right now.');
+    // Re-check after the await: someone may have been picked, or another chat started, meanwhile.
     for (const r of [a.r, b.r]) {
       const why = this.busyReason(r.id);
       if (why) throw new Error(`${r.name} ${why}.`);
     }
+    if (this.full()) throw new Error(`${MAX_CONVOS} chats are already going. Let one finish first.`);
 
     const now = Date.now();
     const id = `convo:${randomUUID()}`;
     const t = topic?.replace(/\s+/g, ' ').trim().slice(0, 200) || undefined;
     const c: Convo = {
       info: {
-        id, kind: 'social', topic: t, buildingId: b.b.id, villagers: [a.r.id, b.r.id], gone: [], player: false, playerTyping: false,
+        id, kind: 'social', origin, topic: t, buildingId: b.b.id, villagers: [a.r.id, b.r.id], gone: [], player: false, playerTyping: false,
         status: 'gathering', lines: 0, maxLines: this.budget.settings().maxLines, startedAt: now, updatedAt: now, costUsd: 0,
       },
       entries: [], wrapWish: new Set(), finals: [], remember: {}, spoke: new Set(), playerJoined: false, errors: 0,
-      gatherUntil: 0, nextAt: now, typingSince: 0, typingUntil: 0, busy: false,
+      gatherUntil: 0, nextAt: now, typingSince: 0, typingUntil: 0, busy: false, opener: opts.opener, tired: new Set(),
     };
     c.gatherUntil = now + this.gatherMs(c);
     this.convos.set(id, c);
-    this.line(c, `💬 ${a.r.name} went over to chat with ${b.r.name}${t ? ` about “${t}”` : ''}.`);
+    this.line(c, origin === 'wakeup'
+      ? `📯 The town nudged ${a.r.name} to go say hi to ${b.r.name}.`
+      : `💬 ${a.r.name} went over to chat with ${b.r.name}${t ? ` about “${t}”` : ''}.`);
+    // Joining a chat costs a little energy; stats get rolled in the background if they're missing.
+    for (const r of [a.r, b.r]) {
+      this.social.drain(r.id, ENERGY_PER_CHAT);
+      void this.social.ensureStats(r.id);
+    }
     this.changed(c);
     return id;
   }
@@ -215,6 +242,10 @@ export class Convos extends EventEmitter {
   }
 
   /** Why a villager can't join a chat right now (undefined = free). */
+  whyBusy(id: string): string | undefined {
+    return this.busyReason(id);
+  }
+
   private busyReason(id: string): string | undefined {
     if (this.sessions.list().some((s) => s.characterId === id && BUSY.includes(s.status))) return 'is busy with a job';
     if ([...this.convos.values()].some((c) => c.info.status !== 'ended' && c.info.villagers.includes(id))) return 'is already chatting';
@@ -322,7 +353,7 @@ export class Convos extends EventEmitter {
       if (s === 'paused') {
         if (now - (c.pausedAt ?? c.info.updatedAt) > STALE_MS) this.closeStale(c);
         // Back when the window resets, or sooner if the budget clears (the player raised a ceiling).
-        else if (open && (now >= (c.info.pausedUntil ?? 0) || !this.budget.quick().blocked)) void this.tryResume(c);
+        else if (open && (now >= (c.info.pausedUntil ?? 0) || !this.blockedFor(c, this.budget.quick()))) void this.tryResume(c);
         continue;
       }
       if (!open || c.busy) continue;
@@ -355,11 +386,19 @@ export class Convos extends EventEmitter {
       }
       const verdict = await this.budget.check();
       if (c.info.status !== 'talking') return;
-      if (verdict.blocked) return this.pause(c, verdict.blocked, verdict.resumesAt);
+      const blocked = this.blockedFor(c, verdict);
+      if (blocked) return this.pause(c, blocked, verdict.resumesAt);
       await this.turn(c, this.nextSpeaker(c), false);
     } finally {
       c.busy = false;
     }
+  }
+
+  /** Why this chat can't go on: the budget, or (for the town's own chats) not knowing the plan's usage. */
+  private blockedFor(c: Convo, verdict: { blocked?: string }): string | undefined {
+    if (verdict.blocked) return verdict.blocked;
+    if (c.info.origin === 'wakeup' && !this.budget.known()) return 'Plan usage is unknown right now.';
+    return undefined;
   }
 
   private nextSpeaker(c: Convo): string {
@@ -440,15 +479,24 @@ export class Convos extends EventEmitter {
 
     c.info.lines++;
     c.lastSpeaker = who;
+    const energyLeft = this.social.drain(who, ENERGY_PER_LINE);
     const intent = out?.intent;
     if (intent === 'leave') {
       this.villagerLeaves(c, who, `${name} headed off.`);
       return;
     }
-    if (intent === 'wrap_up') c.wrapWish.add(who);
+    // Chatty decides how long they stay: a wish to wrap up only counts after a few lines of their own,
+    // and after a few more it's assumed (unless the player is in the circle to keep it going).
+    const said = c.entries.filter((e) => e.kind === 'assistant' && e.author === who).length;
+    const { min, auto } = chattyWindow(this.social.statsOf(who).chatty);
+    if ((intent === 'wrap_up' && said >= min) || (said >= auto && !c.info.player)) c.wrapWish.add(who);
     else c.wrapWish.delete(who);
     c.nextAt = Date.now() + this.readTime(say) + (c.info.player ? 2000 : 0);
-    if (c.info.lines >= c.info.maxLines || c.info.villagers.every((v) => c.wrapWish.has(v)) || this.stalled(c)) this.wrap(c);
+    // Out of energy (not enough left for another line): they head home, so everyone says goodbye, them first.
+    if (energyLeft < ENERGY_PER_LINE) {
+      c.tired.add(who);
+      this.wrap(c, who);
+    } else if (c.info.lines >= c.info.maxLines || c.info.villagers.every((v) => c.wrapWish.has(v)) || this.stalled(c)) this.wrap(c);
     else this.changed(c);
   }
 
@@ -467,10 +515,10 @@ export class Convos extends EventEmitter {
     return lines.slice(0, -1).some((x) => norm(x) === last);
   }
 
-  private wrap(c: Convo) {
+  private wrap(c: Convo, first?: string) {
     c.info.status = 'wrapping';
     const v = c.info.villagers;
-    const start = Math.max(0, v.indexOf(this.nextSpeaker(c)));
+    const start = Math.max(0, v.indexOf(first ?? this.nextSpeaker(c)));
     c.finals = [...v.slice(start), ...v.slice(0, start)];
     if (c.inflight) {
       c.inflight.abort.abort();
@@ -521,9 +569,10 @@ export class Convos extends EventEmitter {
     try {
       const v = await this.budget.check();
       if (c.info.status !== 'paused') return;
-      if (v.blocked) {
+      const blocked = this.blockedFor(c, v);
+      if (blocked) {
         c.info.pausedUntil = v.resumesAt ?? Date.now() + 10 * 60_000;
-        c.info.note = v.blocked;
+        c.info.note = blocked;
         this.changed(c);
         return;
       }
@@ -605,8 +654,12 @@ export class Convos extends EventEmitter {
     const hat = look?.hat && look.hat !== 'none' ? ` wearing a ${look.hat === 'hardhat' ? 'hard hat' : look.hat === 'straw' ? 'straw hat' : look.hat}` : '';
     const host = this.world.getBuilding(c.info.buildingId);
     const hostName = host?.residents.find((r) => c.info.villagers.includes(r.id) || c.info.gone.includes(r.id))?.name;
-    const { soul, mood, notes } = this.souls.social(me);
+    // Notes that mention who they're with come first: they check their memories of past talks.
+    const withNames = [...c.info.villagers, ...c.info.gone].filter((v) => v !== me).map((v) => this.name(v));
+    const { soul, mood, notes } = this.souls.social(me, withNames);
     const player = this.playerName(false);
+    const chatty = this.social.statsOf(me).chatty;
+    const tired = final ? c.tired.has(me) : this.social.low(me);
 
     const system = [
       `You are ${name}, a ${look?.species ?? 'villager'}${hat} who lives in "${self?.b.name ?? 'the island'}" in Code Town, a cozy island town whose villagers are characters played by Claude. You're one of them.`,
@@ -623,6 +676,7 @@ export class Convos extends EventEmitter {
       '- React to what was just said, then add or ask something small. Don’t repeat what’s been said.',
       '- This is small talk between neighbours. Never bring up code, files, repositories, projects, tasks or work details, even if you know some.',
       '- Only mention past chats you see in your notes above; don’t invent shared memories.',
+      ...(chatty <= 2 ? ['- You like your chats short and sweet.'] : chatty >= 4 ? ['- You’re happy to chat a good while.'] : []),
       ...(final
         ? [
           '- This is your last line: say goodbye in a few words, in character.',
@@ -650,10 +704,20 @@ export class Convos extends EventEmitter {
     const cue: string[] = [];
     if (!c.spoke.size && !final) {
       const [first, second] = c.info.villagers;
-      if (me === first) cue.push(`You just walked over to ${this.name(second)}'s house to chat. Open with a greeting.`);
+      if (c.info.origin === 'wakeup') {
+        if (me === first) {
+          cue.push(`You felt like some company and wandered over to ${this.name(second)}'s house. Open with a greeting.`);
+          cue.push(c.opener === 'fresh'
+            ? 'Then bring up something new: something you’ve been wondering about or noticed lately.'
+            : `Then catch up: ask how they’ve been, or pick up something from your notes about ${this.name(second)} if you have any.`);
+        } else cue.push(`${this.name(first)} just wandered over to chat.`);
+      } else if (me === first) cue.push(`You just walked over to ${this.name(second)}'s house to chat. Open with a greeting.`);
       else cue.push(`${this.name(first)} just came over to chat.`);
     }
     if (lastSpoken?.kind === 'user') cue.push(`${player} just spoke to the circle: answer them.`);
+    const worn = [...c.tired].filter((v) => v !== me && (c.info.villagers.includes(v) || c.info.gone.includes(v))).map((v) => this.name(v));
+    if (final && worn.length) cue.push(`${worn.join(' and ')} ${worn.length > 1 ? 'are' : 'is'} worn out and heading home.`);
+    if (tired) cue.push(final ? 'You’re worn out: say goodbye and that you’re heading home, in your own words.' : 'You’re getting tired.');
     cue.push(final ? `Time to say goodbye, ${name}.` : `Your turn, ${name}. This is line ${c.info.lines + 1} of about ${c.info.maxLines}.`);
 
     const user = [
@@ -717,7 +781,7 @@ export class Convos extends EventEmitter {
   private saved(c: Convo): Saved {
     return {
       info: c.info, entries: c.entries, lastSpeaker: c.lastSpeaker, wrapWish: [...c.wrapWish], finals: c.finals,
-      remember: c.remember, spoke: [...c.spoke], playerJoined: c.playerJoined,
+      remember: c.remember, spoke: [...c.spoke], playerJoined: c.playerJoined, opener: c.opener, tired: [...c.tired],
     };
   }
 
@@ -751,7 +815,7 @@ export class Convos extends EventEmitter {
           info: { ...s.info, speaking: undefined, playerTyping: false, player: false },
           entries: s.entries ?? [], lastSpeaker: s.lastSpeaker, wrapWish: new Set(s.wrapWish ?? []), finals: s.finals ?? [],
           remember: s.remember ?? {}, spoke: new Set(s.spoke ?? []), playerJoined: Boolean(s.playerJoined), errors: 0,
-          gatherUntil: 0, nextAt: 0, typingSince: 0, typingUntil: 0, busy: false,
+          gatherUntil: 0, nextAt: 0, typingSince: 0, typingUntil: 0, busy: false, opener: s.opener, tired: new Set(s.tired ?? []),
           pausedAt: s.info.status === 'paused' ? s.info.updatedAt : now,
         };
         this.seq = Math.max(this.seq, c.entries.length);

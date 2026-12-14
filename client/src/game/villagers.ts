@@ -5,6 +5,8 @@ import { Character, type Action } from './character.ts';
 import type { Effects } from './effects.ts';
 import { HALF, PITCH, attentionSpot, frameFace, frameOf, frameToWorld, lotSpots, plazaLayout, route, type Occupancy } from './layout.ts';
 import type { Emote } from './props.ts';
+import { TIRED_SHARE, energyAt } from '../../../shared/social.ts';
+import type { TownSocial } from '../../../shared/social.ts';
 
 export type ActorKind = 'resident' | 'mercenary' | 'gnome' | 'npc' | 'visitor';
 
@@ -150,6 +152,8 @@ export class Director {
   private sessions = new Map<string, SessionSummary>();
   /** Villager souls (moods, who is dreaming); set by the app. */
   souls: () => SoulsState = () => ({ moods: {}, dreaming: [] });
+  /** The town's social state (energy); set by the app. */
+  social: () => TownSocial | undefined = () => undefined;
   /** Scheduled cards due or running right now; set by the app. */
   runs: () => RunInfo[] = () => [];
   /** Villager conversations right now; set by the app. */
@@ -321,6 +325,19 @@ export class Director {
     return mine && Math.sin(t * 0.7 + hashStr(a.id)) > -0.2 ? 'alarm' : null;
   }
 
+  /** True when a resident's social energy is under the tired share. */
+  private tired(a: Actor): boolean {
+    const v = a.kind === 'resident' ? this.social()?.villagers[a.id] : undefined;
+    return !!v && v.tank > 0 && energyAt(v, v.tank) / v.tank < TIRED_SHARE;
+  }
+
+  /** The emote for an idle villager: 💤 when worn out, otherwise their mood, on and off. */
+  private restEmote(a: Actor, t: number): Emote | null {
+    if (this.tired(a)) return Math.sin(t * 0.3 + hashStr(a.id)) > 0.2 ? 'zzz' : null;
+    const mood = this.moodEmote(a);
+    return mood && Math.sin(t * 0.3 + hashStr(a.id)) > 0.2 ? mood : null;
+  }
+
   private moodEmote(a: Actor): Emote | null {
     const emoji = this.moodOf(a)?.split(/\s+/)[0];
     return emoji ? `mood:${emoji}` : null;
@@ -444,8 +461,7 @@ export class Director {
       let emote: Emote | null = null;
       if (type === 'seat' || type === 'dream') {
         goal = this.seatGoal(a);
-        const mood = this.moodEmote(a);
-        emote = type === 'dream' ? 'dream' : this.alarmEmote(a, s, t) ?? (mood && Math.sin(t * 0.3 + hashStr(a.id)) > 0.2 ? mood : null);
+        emote = type === 'dream' ? 'dream' : this.alarmEmote(a, s, t) ?? this.restEmote(a, t);
       } else if (type === 'leave') {
         goal = {
           key: 'leave', pos: plaza.officeDoor.clone(), face: Math.PI, action: 'wave',
@@ -477,8 +493,7 @@ export class Director {
             onArrive: () => (a.idleUntil = a.now + 3 + Math.random() * 5),
           };
         }
-        const mood = this.moodEmote(a);
-        emote = this.alarmEmote(a, s, t) ?? (Math.sin(t * 0.4 + hashStr(a.id)) > 0.85 ? 'note' : mood && Math.sin(t * 0.3 + hashStr(a.id)) > 0.2 ? mood : null);
+        emote = this.alarmEmote(a, s, t) ?? (Math.sin(t * 0.4 + hashStr(a.id)) > 0.85 ? 'note' : this.restEmote(a, t));
       }
       if (a.goal?.key !== goal.key) {
         a.speed = type === 'attention' ? 4.8 : a.kind === 'mercenary' ? 3.8 : 3.4;

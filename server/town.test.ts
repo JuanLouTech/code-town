@@ -70,10 +70,10 @@ test('a warning or a rejection from the plan stops the town whatever the ceiling
 test('settings are clamped, and spend is tallied and kept across restarts', () => {
   const dir = fs.mkdtempSync(path.join(tmp, 's-'));
   const player = new PlayerStore(dir);
-  player.set(TOWN_SETTINGS_KEY, { fiveHourCeiling: 400, maxLines: 1, playerName: '  Sam  ' });
+  player.set(TOWN_SETTINGS_KEY, { fiveHourCeiling: 400, maxLines: 1, playerName: '  Sam  ', wakeups: 'yes', wakeEveryMin: 2 });
   player.flush();
   const b = new TownBudget(dir, player, dir);
-  assert.deepEqual(b.settings(), { fiveHourCeiling: 95, weekCeiling: 80, maxLines: 2, playerName: 'Sam' });
+  assert.deepEqual(b.settings(), { fiveHourCeiling: 95, weekCeiling: 80, maxLines: 2, playerName: 'Sam', wakeups: false, wakeEveryMin: 10 });
   b.spend(0.002, 1000);
   b.spend(0.001, 500);
   const again = new TownBudget(dir, player, dir);

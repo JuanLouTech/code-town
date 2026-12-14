@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { query, type Options, type SDKRateLimitInfo } from '@anthropic-ai/claude-agent-sdk';
 import { TOWN_DEFAULTS, TOWN_SETTINGS_KEY, type PlanWindow, type TownSettings, type TownState } from '../shared/protocol.ts';
+import type { TownSocial } from '../shared/social.ts';
 import type { PlayerStore } from './player.ts';
 
 const WINDOW_MS = 5 * 60 * 60_000;
@@ -10,6 +11,8 @@ const STALE_MS = 4 * 60_000;
 const PROBE_TIMEOUT_MS = 25_000;
 /** When the plan won't say when a window resets, look again after this long. */
 const RETRY_MS = 10 * 60_000;
+/** Automatic chats only run on a plan usage read at most this old (manual ones don't need it). */
+const KNOWN_MS = 15 * 60_000;
 
 /**
  * Environment for the town's own Claude processes: never an API key, so chatter can only ever
@@ -61,6 +64,8 @@ export class TownBudget {
   private probedAt = 0;
   private last = '';
   onChange?: (state: TownState) => void;
+  /** Wakeups, energy and stats, sent along with the budget. */
+  social?: () => TownSocial;
 
   constructor(dir: string, private player: PlayerStore, private cwd: string, private claudeBin?: string) {
     fs.mkdirSync(dir, { recursive: true });
@@ -82,6 +87,8 @@ export class TownBudget {
       weekCeiling: clamp(s.weekCeiling, 5, 95, TOWN_DEFAULTS.weekCeiling),
       maxLines: Math.round(clamp(s.maxLines, 2, 20, TOWN_DEFAULTS.maxLines)),
       playerName: typeof s.playerName === 'string' ? s.playerName.trim().slice(0, 40) : '',
+      wakeups: s.wakeups === true,
+      wakeEveryMin: Math.round(clamp(s.wakeEveryMin, 10, 180, TOWN_DEFAULTS.wakeEveryMin)),
     };
   }
 
@@ -99,7 +106,13 @@ export class TownBudget {
       tokens: this.spends.reduce((a, x) => a + x.tokens, 0),
       blocked,
       resumesAt,
+      social: this.social?.(),
     };
+  }
+
+  /** Plan usage was read recently enough to trust: automatic chats refuse to run without it. */
+  known(): boolean {
+    return Boolean(this.plan.checkedAt && Date.now() - this.plan.checkedAt < KNOWN_MS);
   }
 
   /** Why the town can't chat right now (and until when), from the latest snapshot and the ceilings. */

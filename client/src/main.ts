@@ -36,6 +36,7 @@ const saves = new Saves(net);
 const island = new Island(document.getElementById('game')!);
 island.director.souls = () => store.souls;
 island.director.runs = () => store.runs;
+island.director.social = () => store.town?.social;
 island.director.convos = () => [...store.convos.values()];
 const settings = loadSettings();
 applySettings(settings, island);

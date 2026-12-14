@@ -1,3 +1,4 @@
+import { TIRED_SHARE, energyAt } from '../../../shared/social.ts';
 import type * as THREE from 'three';
 import type { ConvoInfo, Participant, ServerMsg, ThreadInfo } from '../../../shared/protocol.ts';
 import type { Island } from '../game/island.ts';
@@ -61,11 +62,13 @@ export class Convos {
     if (!others.length) list.append(h('div', { class: 'empty' }, 'There is nobody else on the island to chat with yet.'));
     for (const a of others) {
       const why = this.whyBusy(a);
+      const v = this.store.town?.social?.villagers[a.id];
+      const tired = v && v.tank > 0 && energyAt(v, v.tank) / v.tank < TIRED_SHARE;
       const row = h('button', { class: 'list-item convo-pick' + (why ? ' off' : ''), type: 'button' },
         h('span', { class: 'face' }, SPECIES_EMOJI[a.look.species]),
         h('span', { class: 't' }, a.name),
         h('span', { class: 'who' }, `🏡 ${houseName(a)}`),
-        why ? h('span', { class: 'why' }, why) : null);
+        why ? h('span', { class: 'why' }, why) : tired ? h('span', { class: 'why', title: 'Low on social energy: they may not manage much of a chat' }, '💤 worn out') : null);
       if (why) row.setAttribute('aria-disabled', 'true');
       else row.addEventListener('click', () => {
         chosen = a;

@@ -43,7 +43,8 @@ export class TownMeter {
   render() {
     const chats = [...this.store.convos.values()].filter((c) => c.status !== 'ended').length;
     const t = this.store.town;
-    if (!chats && !t?.blocked) {
+    const wakeups = t?.social?.wakeups;
+    if (!chats && !t?.blocked && !wakeups) {
       this.chip.style.display = 'none';
       return;
     }
@@ -58,6 +59,11 @@ export class TownMeter {
       this.chip.append(h('span', { class: 'warn', title: 'Extra (paid) usage is on for your plan: going over the limits would cost real money.' }, '⚠'));
     }
     if (t?.blocked) this.chip.append(row(h('span', { class: 'blocked' }, `⛔ ${t.blocked}${t.resumesAt ? ` (until ${clock(t.resumesAt)})` : ''}`)));
+    if (wakeups) {
+      const last = t?.social?.last;
+      const text = last ? `🎲 wakeups on · last ${clock(last.at)} ${last.text}` : '🎲 wakeups on';
+      this.chip.append(row(h('span', { class: 'wake', title: text }, text)));
+    }
     const home = h('button', { class: 'btn small danger', title: 'End every conversation and send everyone home' }, '🏠 Everyone home');
     home.addEventListener('click', () => this.net.send({ t: 'town.home' }));
     this.chip.append(row(home));
@@ -79,12 +85,24 @@ export class TownMeter {
           ? `Town spend this 5-hour window: $${t.spentUsd.toFixed(2)} · ${t.tokens.toLocaleString()} tokens${t.checkedAt ? '' : ' · plan usage not read yet'}`
           : 'No town numbers yet.'));
     };
+    const wake = h('div', { class: 'note' });
+    const paintWake = () => {
+      const s = this.store.town?.social;
+      const parts: string[] = [];
+      if (s?.wakeups && s.nextAt) parts.push(`Next nudge around ${clock(s.nextAt)}`);
+      if (s?.last) parts.push(`Last: ${clock(s.last.at)} · ${s.last.text}`);
+      wake.textContent = parts.join(' — ');
+    };
     const unsub = this.store.on((msg) => {
       // The options notebook was closed (its body is gone from the page): stop listening.
       if (!root.isConnected) unsub();
-      else if (msg.t === 'town') paint();
+      else if (msg.t === 'town') {
+        paint();
+        paintWake();
+      }
     });
     paint();
+    paintWake();
 
     const cfg = townSettings(this.saves);
     const save = (patch: Partial<TownSettings>) => {
@@ -92,7 +110,7 @@ export class TownMeter {
       paint();
       this.render();
     };
-    const num = (key: 'fiveHourCeiling' | 'weekCeiling' | 'maxLines', lo: number, hi: number) => {
+    const num = (key: 'fiveHourCeiling' | 'weekCeiling' | 'maxLines' | 'wakeEveryMin', lo: number, hi: number) => {
       const input = h('input', { class: 'big town-num', type: 'number', min: String(lo), max: String(hi), step: '1', 'data-field': '' }) as HTMLInputElement;
       input.value = String(cfg[key]);
       input.addEventListener('input', () => {
@@ -105,11 +123,29 @@ export class TownMeter {
     name.value = cfg.playerName;
     name.addEventListener('input', () => save({ playerName: name.value.trim() }));
 
+    const sw = h('button', { class: 'kb-switch town-switch', title: 'The town clock sends one villager to chat with another on its own' });
+    const paintSwitch = () => {
+      const on = townSettings(this.saves).wakeups;
+      sw.classList.toggle('on', on);
+      sw.textContent = `🎲 Villagers chat on their own: ${on ? 'on' : 'off'}`;
+    };
+    paintSwitch();
+    sw.addEventListener('click', () => {
+      save({ wakeups: !townSettings(this.saves).wakeups });
+      paintSwitch();
+    });
+    const nudge = h('button', { class: 'btn small' }, '🎲 Nudge now');
+    nudge.addEventListener('click', () => this.net.send({ t: 'town.nudge' }));
+
     root.append(
       usage,
       field('5-hour ceiling (%)', num('fiveHourCeiling', 10, 95), 'Villagers only chat while the 5-hour plan window is under this. 10–95.'),
       field('Weekly ceiling (%)', num('weekCeiling', 10, 95), 'Same for the weekly window. 10–95.'),
       field('Max lines per chat', num('maxLines', 4, 16), 'How many lines before everyone says goodbye. 4–16.'),
+      sw,
+      field('About every (minutes)', num('wakeEveryMin', 10, 180), 'The town clock nudges one villager about this often, give or take half. 10–180.'),
+      field('Wake someone now', h('div', { class: 'town-nudge-row' }, nudge), 'Wake someone now, with the same rules: budget, energy, who’s free.'),
+      wake,
       field('What villagers call you', name, 'Empty means “the player”.'));
     return root;
   }
