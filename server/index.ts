@@ -13,6 +13,7 @@ import { TaskStore } from './tasks.ts';
 import { TrackStore } from './tracks.ts';
 import { SessionManager } from './sessions.ts';
 import { Souls } from './souls.ts';
+import { ptyBuildWarning } from './ptycheck.ts';
 import { Terminals } from './terminals.ts';
 import { TownBudget } from './town.ts';
 import { stopVisitor } from './visitors.ts';
@@ -505,6 +506,8 @@ server.listen(PORT, HOST, () => {
   console.log(`   Claude Code: ${claudeVersion ?? 'not found (using the SDK bundled binary)'}`);
   console.log(`   Villager souls: ${souls.dir ?? 'off (create .data/residents to turn them on)'}`);
   console.log(`   Server listening on ${url}${process.env.CODETOWN_DEV ? ` (dev: pages redirect to the Vite client on :${CLIENT_PORT})` : ''}`);
+  const ptyWarning = ptyBuildWarning();
+  if (ptyWarning) console.warn(ptyWarning);
   if (process.argv.includes('--open') && fs.existsSync(DIST)) execFile('open', [url], () => {});
 });
 
