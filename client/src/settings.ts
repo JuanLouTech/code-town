@@ -9,15 +9,17 @@ export interface Settings {
   curve: 'gentle' | 'classic' | 'round';
   shadows: 'off' | 'normal' | 'wide';
   resolution: 'sharp' | 'balanced' | 'fast';
+  fps: 'auto' | '30' | '60' | 'max';
 }
 
 const KEY = 'codetown.settings';
-const DEFAULTS: Settings = { distance: 'far', curve: 'classic', shadows: 'normal', resolution: 'sharp' };
+const DEFAULTS: Settings = { distance: 'far', curve: 'classic', shadows: 'normal', resolution: 'sharp', fps: 'auto' };
 
 const DISTANCE = { near: 120, normal: 180, far: 260, max: 380 };
 const CURVE = { gentle: 0.0013, classic: 0.0021, round: 0.003 };
 const SHADOWS = { off: [0, 0], normal: [45, 2048], wide: [90, 4096] } as const;
 const RESOLUTION = { sharp: 2, balanced: 1.5, fast: 1 };
+const FPS = { '30': 30, '60': 60, max: 0 };
 
 const OPTIONS: { key: keyof Settings; label: string; note: string; choices: { value: string; label: string; hint?: string }[] }[] = [
   {
@@ -38,7 +40,39 @@ const OPTIONS: { key: keyof Settings; label: string; note: string; choices: { va
     key: 'resolution', label: '🖼️ Resolution', note: 'Lower it if the island feels slow on a big or high-density screen.',
     choices: [{ value: 'sharp', label: 'Sharp' }, { value: 'balanced', label: 'Balanced' }, { value: 'fast', label: 'Fast' }],
   },
+  {
+    key: 'fps', label: '🎞️ Frame rate', note: 'Auto draws 60 frames a second on the charger and 30 on battery. Fewer frames leave the computer more room (and last longer on battery).',
+    choices: [
+      { value: 'auto', label: 'Auto' }, { value: '30', label: '30' }, { value: '60', label: '60' },
+      { value: 'max', label: 'Max', hint: 'Every screen refresh' },
+    ],
+  },
 ];
+
+/** True on battery, false on the charger, undefined where the browser can't tell. */
+let onBattery: boolean | undefined;
+let watchingPower = false;
+
+/** Keeps `onBattery` current and calls `cb` now and on every change (Chrome's Battery Status API; Firefox and Safari don't have it). */
+function watchPower(cb: () => void) {
+  type Battery = EventTarget & { charging: boolean };
+  const nav = navigator as Navigator & { getBattery?: () => Promise<Battery> };
+  nav.getBattery?.().then((b) => {
+    const tell = () => {
+      onBattery = !b.charging;
+      cb();
+    };
+    tell();
+    b.addEventListener('chargingchange', tell);
+  }, () => {});
+}
+
+function applyFps(s: Settings, island: Island) {
+  island.engine.maxFps = s.fps === 'auto' ? (onBattery ? 30 : 60) : FPS[s.fps];
+}
+
+const powerNote = () =>
+  onBattery === undefined ? 'This browser can’t tell, so Auto means 60.' : `Right now: ${onBattery ? 'on battery, 30' : 'on the charger, 60'}.`;
 
 export function loadSettings(): Settings {
   try {
@@ -69,6 +103,11 @@ export function applySettings(s: Settings, island: Island) {
   const [extent, size] = SHADOWS[s.shadows];
   island.engine.setShadows(extent, size);
   island.engine.setPixelRatio(RESOLUTION[s.resolution]);
+  applyFps(s, island);
+  if (!watchingPower) {
+    watchingPower = true;
+    watchPower(() => applyFps(s, island));
+  }
 }
 
 /** The ⚙️ options notebook. Changes apply straight away. */
@@ -80,7 +119,7 @@ export function openSettings(panel: Panel, s: Settings, island: Island, extra?: 
       saveSettings(s);
       applySettings(s, island);
     });
-    body.append(field(o.label, chips.el, o.note));
+    body.append(field(o.label, chips.el, o.key === 'fps' ? `${o.note} ${powerNote()}` : o.note));
   }
   // Not display options: the app adds its own sections (e.g. the town's chatter) below them.
   if (extra) body.append(extra());

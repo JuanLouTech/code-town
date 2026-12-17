@@ -160,6 +160,8 @@ export class Engine {
   /** How far ahead of the player (towards the horizon) the shadow box is centred. */
   private shadowAhead = 18;
   private tickers: ((dt: number, t: number) => void)[] = [];
+  /** At most this many frames a second; 0 draws on every screen refresh. */
+  maxFps = 0;
 
   constructor(container: HTMLElement) {
     this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'high-performance' });
@@ -230,7 +232,20 @@ export class Engine {
   }
 
   start() {
-    const loop = (now?: number) => {
+    let last = -Infinity;
+    const loop = (now = performance.now()) => {
+      if (this.maxFps > 0) {
+        const step = 1000 / this.maxFps;
+        // Refreshes land a hair early or late (a "60 Hz" panel may run at 60.03): 2 ms of slack keeps
+        // a 60 cap at 60 there, instead of skipping every other refresh.
+        if (now - last < step - 2) {
+          requestAnimationFrame(loop);
+          return;
+        }
+        // Keep the cadence, but never more than 4 ms behind the clock, so drift can't pile up into
+        // an extra frame (simulated: exact on 60/120/240 Hz, ~60 on 144/165, a steady 50 on 75/100).
+        last = Math.min(Math.max(last + step, now - 4), now);
+      }
       this.timer.update(now);
       const dt = Math.min(this.timer.getDelta(), 0.1);
       const t = this.timer.getElapsed();
