@@ -161,7 +161,7 @@ export class Social {
     }
   }
 
-  /** Rolls a villager's stats from their soul if they have none yet (once; Juanlu can edit the file after). */
+  /** Rolls a villager's stats from their soul if they have none yet (once; the player can edit the file after). */
   ensureStats(id: string): Promise<void> {
     if (!this.hasSoul(id) || this.statsFile(id)) return Promise.resolve();
     if (Date.now() - (this.rollFailed.get(id) ?? 0) < ROLL_RETRY_MS) return Promise.resolve();
