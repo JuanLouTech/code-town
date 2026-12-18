@@ -1,4 +1,5 @@
 import { TOWN_DEFAULTS, TOWN_SETTINGS_KEY, type PlanWindow, type ServerMsg, type TownSettings } from '../../../shared/protocol.ts';
+import { SCHEDULE_SWITCH_KEY } from '../../../shared/tasks.ts';
 import type { Net, Store } from '../net.ts';
 import type { Saves } from '../save.ts';
 import { field, h } from './panel.ts';
@@ -147,6 +148,23 @@ export class TownMeter {
       field('Wake someone now', h('div', { class: 'town-nudge-row' }, nudge), 'Wake someone now, with the same rules: budget, energy, who’s free.'),
       wake,
       field('What villagers call you', name, 'Empty means “the player”.'));
-    return root;
+    return h('div', {}, root, this.scheduleSection());
+  }
+
+  /** The master switch for scheduled cards, the same one at the top of the town's notice board. */
+  private scheduleSection(): HTMLElement {
+    const sw = h('button', { class: 'kb-switch town-switch', title: 'Cards fire on their own only while this is on' });
+    const paint = () => {
+      const on = this.saves.local<boolean>(SCHEDULE_SWITCH_KEY) === true;
+      sw.classList.toggle('on', on);
+      sw.textContent = `⏰ Scheduled runs: ${on ? 'on' : 'off'}`;
+    };
+    paint();
+    sw.addEventListener('click', () => {
+      this.saves.set(SCHEDULE_SWITCH_KEY, this.saves.local<boolean>(SCHEDULE_SWITCH_KEY) !== true);
+      paint();
+    });
+    return h('div', { class: 'town-settings' }, h('div', { class: 'town-settings-title' }, '⏰ Scheduled cards'), sw,
+      h('div', { class: 'note' }, 'Cards with a time fire on their own only while this is on. Turning it back on never replays what was missed. Also on the town square’s notice board (B away from any yard).'));
   }
 }
